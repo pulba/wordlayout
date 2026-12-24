@@ -37,7 +37,10 @@ asli dipertahankan kecuali pada sampul.
 ## Yang diformat
 
 - Kertas, margin (termasuk mirror margins untuk cetak bolak-balik), font,
-  ukuran, spasi, dan first-line indent sesuai preset.
+  ukuran, spasi, dan first-line indent sesuai preset. Pilihan kertas:
+  A3, A4, A5, B4 ISO, B4 JIS, B5, F4/Folio (21,0 × 33,0 cm), Letter,
+  Legal, dan Kustom (lebar × tinggi cm, 5–60 cm). Section break sampul
+  ke halaman berikutnya dan bagian awal ke inti selalu *next page*.
 - Judul bagian awal (termasuk identitas modul dan petunjuk penggunaan),
   pembatas BAGIAN I/II/III, bab (termasuk judul + subjudul beberapa baris),
   subbab `A.` / `1.1` / `1.1.1`, daftar pustaka, dan lampiran bernomor

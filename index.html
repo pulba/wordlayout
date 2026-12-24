@@ -727,11 +727,25 @@
           <div class="form-grid">
             <div class="form-group">
               <label>Ukuran Kertas</label>
-              <select id="param-paper" class="form-control">
-                <option value="a4">A4 (21.0 x 29.7 cm)</option>
-                <option value="b5">B5 (18.2 x 25.7 cm)</option>
-                <option value="a5">A5 (14.8 x 21.0 cm)</option>
+              <select id="param-paper" class="form-control" onchange="toggleCustomPaper()">
+                <option value="a3">A3 (29,7 x 42,0 cm)</option>
+                <option value="a4" selected>A4 (21,0 x 29,7 cm)</option>
+                <option value="a5">A5 (14,8 x 21,0 cm)</option>
+                <option value="b4iso">B4 ISO (25,0 x 35,3 cm)</option>
+                <option value="b4jis">B4 JIS (25,7 x 36,4 cm)</option>
+                <option value="b5">B5 (18,2 x 25,7 cm)</option>
+                <option value="f4">F4 / Folio (21,0 x 33,0 cm)</option>
+                <option value="letter">Letter (21,6 x 27,9 cm)</option>
+                <option value="legal">Legal (21,6 x 35,6 cm)</option>
+                <option value="custom">Kustom…</option>
               </select>
+            </div>
+            <div class="form-group" id="custom-paper-group" style="display:none">
+              <label>Lebar x Tinggi Kustom (cm)</label>
+              <div style="display:flex;gap:8px">
+                <input type="number" id="param-paper-w" class="form-control" value="21.0" step="0.1" min="5" max="60" aria-label="Lebar kertas kustom (cm)">
+                <input type="number" id="param-paper-h" class="form-control" value="29.7" step="0.1" min="5" max="60" aria-label="Tinggi kertas kustom (cm)">
+              </div>
             </div>
             <div class="form-group">
               <label>Multiple Pages</label>
@@ -966,6 +980,12 @@
       }
     };
 
+    function toggleCustomPaper() {
+      const group = document.getElementById('custom-paper-group');
+      if (group) group.style.display =
+        document.getElementById('param-paper').value === 'custom' ? '' : 'none';
+    }
+
     let currentFile = null;
     let currentPresetKey = 'ummetro';
 
@@ -977,6 +997,7 @@
 
       const p = presets[key];
       document.getElementById('param-paper').value = p.paper;
+      toggleCustomPaper();
       document.getElementById('param-multiple-pages').value = p.multiplePages;
       document.getElementById('param-font').value = p.font;
       document.getElementById('param-fontsize').value = p.fontsize;
@@ -1347,8 +1368,27 @@
         return v;
       };
       const paperType = document.getElementById('param-paper').value;
-      const papers = { a4: [11906, 16838, "9", 21.0, 29.7], b5: [10318, 14570, "13", 18.2, 25.7], a5: [8390, 11906, "11", 14.8, 21.0] };
-      const paper = papers[paperType] || papers.a4;
+      // [twipsW, twipsH, OOXML pgSz code or null, cmW, cmH, label]
+      // B4 ISO and custom sizes have no standard pgSz code: omit w:code so
+      // Word/LibreOffice use the explicit w/h instead of a wrong paper name.
+      const papers = {
+        a3: [16838, 23811, "8", 29.7, 42.0, "A3"],
+        a4: [11906, 16838, "9", 21.0, 29.7, "A4"],
+        a5: [8390, 11906, "11", 14.8, 21.0, "A5"],
+        b4iso: [14173, 20013, null, 25.0, 35.3, "B4 ISO"],
+        b4jis: [14570, 20636, "12", 25.7, 36.4, "B4 JIS"],
+        b5: [10318, 14570, "13", 18.2, 25.7, "B5"],
+        f4: [11906, 18709, "14", 21.0, 33.0, "F4 / Folio"],
+        letter: [12240, 15840, "1", 21.6, 27.9, "Letter"],
+        legal: [12240, 20160, "5", 21.6, 35.6, "Legal"]
+      };
+      let paper = papers[paperType];
+      if (paperType === 'custom') {
+        const wCm = num('param-paper-w', 'Lebar kertas kustom', 5, 60);
+        const hCm = num('param-paper-h', 'Tinggi kertas kustom', 5, 60);
+        paper = [cmToDxa(wCm), cmToDxa(hCm), null, wCm, hCm, "Kustom"];
+      }
+      if (!paper) throw new Error('Ukuran kertas tidak dikenal. Pilih ukuran kertas dari daftar.');
       const p = {
         fontName: document.getElementById('param-font').value || "Arial",
         fontSizePt: num('param-fontsize', 'Ukuran font', 8, 24),
@@ -1359,7 +1399,8 @@
         mRight: num('param-m-right', 'Margin kanan', 0, 8),
         mBottom: num('param-m-bottom', 'Margin bawah', 0, 8),
         isMirror: document.getElementById('param-multiple-pages').value === "mirror",
-        paperW: paper[0], paperH: paper[1], paperCode: paper[2]
+        paperW: paper[0], paperH: paper[1], paperCode: paper[2],
+        paperLabel: paper[5], paperWCm: paper[3], paperHCm: paper[4]
       };
       if (p.mLeft + p.mRight >= paper[3] - 2) throw new Error('Margin kiri + kanan terlalu besar untuk ukuran kertas ini.');
       if (p.mTop + p.mBottom >= paper[4] - 2) throw new Error('Margin atas + bawah terlalu besar untuk ukuran kertas ini.');
@@ -1581,6 +1622,7 @@
 
       try {
         const params = readParams();
+        addLog(`Ukuran kertas: ${params.paperLabel} (${String(params.paperWCm).replace('.', ',')} x ${String(params.paperHCm).replace('.', ',')} cm). Section break selalu next page.`, 'info');
         const optSectionBreaks = document.getElementById('check-section-breaks').checked;
         const optPageBreakFront = document.getElementById('check-pagebreak-front').checked;
         const optPageNum = document.getElementById('check-pagenum-rule').checked;
@@ -2071,7 +2113,8 @@
           setWAttr(ensureChild(xmlDoc, sect, "type", ORDER.sectPr), "val", "nextPage");
           const pgSz = ensureChild(xmlDoc, sect, "pgSz", ORDER.sectPr);
           setWAttr(pgSz, "w", params.paperW); setWAttr(pgSz, "h", params.paperH);
-          setWAttr(pgSz, "code", params.paperCode); setWAttr(pgSz, "orient", "portrait");
+          if (params.paperCode) setWAttr(pgSz, "code", params.paperCode);
+          setWAttr(pgSz, "orient", "portrait");
           const pgMar = ensureChild(xmlDoc, sect, "pgMar", ORDER.sectPr);
           setWAttr(pgMar, "left", cmToDxa(params.mLeft));
           setWAttr(pgMar, "top", cmToDxa(params.mTop));
