@@ -41,6 +41,12 @@ asli dipertahankan kecuali pada sampul.
   A3, A4, A5, B4 ISO, B4 JIS, B5, F4/Folio (21,0 × 33,0 cm), Letter,
   Legal, dan Kustom (lebar × tinggi cm, 5–60 cm). Section break sampul
   ke halaman berikutnya dan bagian awal ke inti selalu *next page*.
+  Rentang *landscape* asli di dokumen (mis. lampiran tabel lebar)
+  dipertahankan per section: ukuran kertas pilihan ditukar
+  lebar/tingginya, margin kiri/kanan landscape disamakan ke margin sisi
+  terkecil preset agar tabel lebar lega, tabel/gambar di dalamnya
+  diskalakan ke lebar teks landscape, dan nomor halaman menerus tanpa
+  restart.
 - Judul bagian awal (termasuk identitas modul dan petunjuk penggunaan),
   pembatas BAGIAN I/II/III, bab (termasuk judul + subjudul beberapa baris),
   subbab `A.` / `1.1` / `1.1.1`, daftar pustaka, dan lampiran bernomor

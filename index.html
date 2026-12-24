@@ -1181,10 +1181,54 @@
       const body = xmlDoc.getElementsByTagNameNS(W_NS, "body")[0];
       const paras = [];
       const tables = [];
+      // Slot space: paragraph i = slot i, a table after paragraph i = slot
+      // i + 0.5. Landscape ranges and section boundaries are expressed in
+      // slots so they survive TOC insertion and empty-paragraph removal.
+      const slotChildren = []; // {el, slot, isTable}
       childrenOf(body).forEach(child => {
-        if (child.localName === "p") paras.push(paraInfo(child, paras.length));
-        else if (child.localName === "tbl") tables.push({ el: child, afterPara: paras.length - 1 });
+        if (child.localName === "p") {
+          paras.push(paraInfo(child, paras.length));
+          slotChildren.push({ el: child, slot: paras.length - 1, isTable: false });
+        } else if (child.localName === "tbl") {
+          tables.push({ el: child, afterPara: paras.length - 1 });
+          slotChildren.push({ el: child, slot: paras.length - 0.5, isTable: true });
+        }
       });
+
+      // Original landscape ranges: a section is landscape when its sectPr
+      // pgSz has orient="landscape" or width > height. A paragraph-level
+      // sectPr ends the section containing that paragraph; the body's final
+      // sectPr ends the last section.
+      const sectIsLandscape = (sectPr) => {
+        if (!sectPr) return false;
+        const pgSz = directChild(sectPr, "pgSz");
+        if (!pgSz) return false;
+        if (wAttr(pgSz, "orient") === "landscape") return true;
+        const w = parseInt(wAttr(pgSz, "w") || "0", 10);
+        const h = parseInt(wAttr(pgSz, "h") || "0", 10);
+        return w > 0 && h > 0 && w > h;
+      };
+      const landscapeRanges = [];
+      {
+        let segStart = 0; // index into slotChildren
+        const closeSegment = (endIdx, sectPr) => {
+          if (endIdx <= segStart || !sectIsLandscape(sectPr)) return;
+          const start = slotChildren[segStart].slot;
+          const end = slotChildren[endIdx - 1].slot + 0.5;
+          const last = landscapeRanges[landscapeRanges.length - 1];
+          if (last && last.end >= start) last.end = Math.max(last.end, end);
+          else landscapeRanges.push({ start, end });
+        };
+        slotChildren.forEach((sc, idx) => {
+          if (sc.isTable) return;
+          const pPr = directChild(sc.el, "pPr");
+          const sectPr = pPr ? directChild(pPr, "sectPr") : null;
+          if (sectPr) { closeSegment(idx + 1, sectPr); segStart = idx + 1; }
+        });
+        const finalSectPr = childrenOf(body).filter(c => c.localName === "sectPr")[0] || null;
+        closeSegment(slotChildren.length, finalSectPr);
+      }
+      const inLandscape = (slot) => landscapeRanges.some(r => slot >= r.start && slot < r.end);
 
       // Mark TOC region: entries after a DAFTAR ISI/TABEL/GAMBAR heading.
       // The region ends at the first real heading (front/BAGIAN/BAB/back) or
@@ -1255,7 +1299,8 @@
       });
 
       return { body, paras, tables, tocSet, frontTitles, chapters, parts, backTitles,
-        frontStart, arabicAuto, arabicWarn, hasCover, coverEnd, coverPages, candidates };
+        frontStart, arabicAuto, arabicWarn, hasCover, coverEnd, coverPages, candidates,
+        landscapeRanges, inLandscape };
     }
 
     function detectionSummary(det) {
@@ -1264,6 +1309,9 @@
       parts.push(det.frontStart >= 0 ? "Bagian awal: " + det.paras[det.frontStart].trimmed : "Bagian awal tidak terdeteksi");
       if (det.arabicAuto >= 0) parts.push("Awal nomor Arab: " + det.paras[det.arabicAuto].trimmed);
       else parts.push("BAGIAN I/BAB I tidak terdeteksi — pilih titik mulai nomor Arab manual atau matikan");
+      if (det.landscapeRanges && det.landscapeRanges.length) {
+        parts.push(det.landscapeRanges.length + " rentang landscape asli dipertahankan");
+      }
       if (det.arabicWarn) parts.push(det.arabicWarn);
       return parts.join(" · ");
     }
@@ -1662,7 +1710,48 @@
           (arabicStart > 0 ? arabicStart : paras.length)) : 0;
         const romanStart = hasCover ? det.coverPages + 1 : 1;
 
+        // Section segments in slot space (paragraph i = slot i, table after
+        // paragraph i = slot i + 0.5): numbering kinds split at cover/front/
+        // Arabic boundaries, original landscape ranges split further. Each
+        // segment becomes one section; numbering only restarts on the first
+        // segment of each kind, so page numbers continue across landscape.
+        const effectiveCoverEnd = hasCover
+          ? (frontStart > 0 && (arabicStart < 0 || arabicStart > frontStart) ? frontStart
+            : (arabicStart > 0 ? arabicStart : paras.length))
+          : 0;
+        const kindAt = (slot) => {
+          if (!optSectionBreaks) return "single";
+          if (hasCover && slot < effectiveCoverEnd) return "cover";
+          if (arabicStart > 0) return slot < arabicStart ? "front" : "body";
+          if (frontStart >= 0) return "front";
+          return hasCover ? "cover" : "body";
+        };
+        const criticalSlots = new Set([0, paras.length]);
+        [effectiveCoverEnd, frontStart, arabicStart].forEach(s => {
+          if (s > 0 && s < paras.length) criticalSlots.add(s);
+        });
+        det.landscapeRanges.forEach(r => {
+          if (r.start > 0 && r.start < paras.length) criticalSlots.add(r.start);
+          if (r.end > 0 && r.end < paras.length) criticalSlots.add(r.end);
+        });
+        const sortedSlots = [...criticalSlots].sort((a, b) => a - b);
+        const segments = [];
+        for (let s = 0; s + 1 < sortedSlots.length; s++) {
+          const seg = { start: sortedSlots[s], end: sortedSlots[s + 1],
+            kind: kindAt(sortedSlots[s]), landscape: det.inLandscape(sortedSlots[s]) };
+          const last = segments[segments.length - 1];
+          if (last && last.kind === seg.kind && last.landscape === seg.landscape) last.end = seg.end;
+          else segments.push(seg);
+        }
+        // Paragraphs starting a new section already start a new page via the
+        // section break; pageBreakBefore on them would add a blank page.
+        const sectionStartParas = new Set(
+          segments.slice(1).filter(sg => Number.isInteger(sg.start)).map(sg => sg.start));
+
         addLog('Deteksi: ' + detectionSummary(det), 'info');
+        if (det.landscapeRanges.length) {
+          addLog(`${det.landscapeRanges.length} rentang landscape asli dipertahankan: ukuran kertas pilihan ditukar lebar/tingginya, margin kiri/kanan landscape disamakan ke margin sisi terkecil preset agar tabel lebar lega, nomor halaman menerus.`, 'info');
+        }
         if (det.arabicWarn && choice === "auto") addLog(det.arabicWarn, 'warn');
         if (arabicStart < 0 && !arabicOff && !isBookPreset) {
           addLog('BAGIAN I/BAB I tidak terdeteksi: nomor Arab tidak dipasang. Pilih titik mulai manual pada panel deteksi bila perlu.', 'warn');
@@ -1760,7 +1849,7 @@
           if (frontIdx.has(i) || chapterIdx.has(i) || partIdx.has(i) || backIdx.has(i) || titleLineIdx.has(i)) {
             countHeadings++;
             const isBoundaryStart = i === frontStart || i === arabicStart;
-            const wantBreak = !titleLineIdx.has(i) && i > 0 && !isBoundaryStart &&
+            const wantBreak = !titleLineIdx.has(i) && i > 0 && !isBoundaryStart && !sectionStartParas.has(i) &&
               (chapterIdx.has(i) || partIdx.has(i) || backIdx.has(i) || (frontIdx.has(i) && optPageBreakFront));
             if (wantBreak) countPageBreaks++;
             setParaProps(xmlDoc, pPr, {
@@ -1776,7 +1865,7 @@
           }
           if (info.styleId === "Heading1" && !info.hasNumPr) {
             countHeadings++;
-            const wantBreak = i > 0 && i !== frontStart && i !== arabicStart;
+            const wantBreak = i > 0 && i !== frontStart && i !== arabicStart && !sectionStartParas.has(i);
             if (wantBreak) countPageBreaks++;
             setParaProps(xmlDoc, pPr, {
               styleId: "Heading1", keepNext: true, pageBreakBefore: wantBreak,
@@ -1942,10 +2031,18 @@
           }
         }
 
-        // ---- Cover image: scale inline drawing down to the text width ----
-        if (hasCover) {
-          const textWidthEmu = (params.paperW - cmToDxa(params.mLeft) - cmToDxa(params.mRight)) * 635;
-          paras.slice(0, coverEnd).forEach(info => {
+        // ---- Inline images: scale down to the text width of their section ----
+        // Cover images always; landscape-range images use the wider landscape
+        // text width. Portrait body images keep their original size.
+        {
+          const landMarginCm = Math.min(params.mLeft, params.mRight);
+          const portraitWidthEmu = (params.paperW - cmToDxa(params.mLeft) - cmToDxa(params.mRight)) * 635;
+          const landscapeWidthEmu = (params.paperH - 2 * cmToDxa(landMarginCm)) * 635;
+          paras.forEach(info => {
+            const inCoverImg = hasCover && info.index < coverEnd;
+            const inLandImg = det.inLandscape(info.index);
+            if (!inCoverImg && !inLandImg) return;
+            const textWidthEmu = inLandImg ? landscapeWidthEmu : portraitWidthEmu;
             ["extent", "ext"].forEach(tag => {
               toArray(info.el.getElementsByTagName("*")).forEach(el => {
                 if (el.localName !== tag) return;
@@ -1980,7 +2077,7 @@
         if (removedEmpty) addLog(`${removedEmpty} paragraf kosong berlebih dibersihkan (maksimal satu berurutan di isi).`, 'info');
 
         // ---- Clean page breaks / empty paragraphs colliding with new breaks ----
-        const breakStarts = new Set();
+        const breakStarts = new Set(sectionStartParas);
         if (frontStart > 0) breakStarts.add(frontStart);
         if (arabicStart > 0) breakStarts.add(arabicStart);
         paras.forEach(info => {
@@ -2079,7 +2176,7 @@
         // Remove every old sectPr (paragraph-level and final); rebuilt below.
         origSectPrs.forEach(sp => { if (sp.parentNode) sp.parentNode.removeChild(sp); });
 
-        const makeSectPr = (kind) => {
+        const makeSectPr = (kind, landscape, firstOfKind) => {
           const sect = xmlDoc.createElementNS(W_NS, "w:sectPr");
           const addRef = (name, type, id) => {
             const ref = insertOrdered(xmlDoc, sect, name, ORDER.sectPr);
@@ -2112,28 +2209,45 @@
           }
           setWAttr(ensureChild(xmlDoc, sect, "type", ORDER.sectPr), "val", "nextPage");
           const pgSz = ensureChild(xmlDoc, sect, "pgSz", ORDER.sectPr);
-          setWAttr(pgSz, "w", params.paperW); setWAttr(pgSz, "h", params.paperH);
+          // Original landscape sections keep their orientation on the chosen
+          // paper size: width and height are swapped.
+          setWAttr(pgSz, "w", landscape ? params.paperH : params.paperW);
+          setWAttr(pgSz, "h", landscape ? params.paperW : params.paperH);
           if (params.paperCode) setWAttr(pgSz, "code", params.paperCode);
-          setWAttr(pgSz, "orient", "portrait");
+          setWAttr(pgSz, "orient", landscape ? "landscape" : "portrait");
           const pgMar = ensureChild(xmlDoc, sect, "pgMar", ORDER.sectPr);
-          setWAttr(pgMar, "left", cmToDxa(params.mLeft));
+          // Landscape side margins: both sides take the smaller preset side
+          // margin, so a 4 cm thesis binding margin does not eat the wide
+          // appendix table. Top/bottom keep the preset values.
+          const landSideCm = Math.min(params.mLeft, params.mRight);
+          setWAttr(pgMar, "left", cmToDxa(landscape ? landSideCm : params.mLeft));
           setWAttr(pgMar, "top", cmToDxa(params.mTop));
-          setWAttr(pgMar, "right", cmToDxa(params.mRight));
+          setWAttr(pgMar, "right", cmToDxa(landscape ? landSideCm : params.mRight));
           setWAttr(pgMar, "bottom", cmToDxa(params.mBottom));
           setWAttr(pgMar, "header", 851); setWAttr(pgMar, "footer", 851);
           setWAttr(pgMar, "gutter", 0);
           if (optPageNum) {
+            // Only the first segment of each kind restarts numbering; later
+            // segments (e.g. landscape inside the body) continue the count.
             const pgNum = ensureChild(xmlDoc, sect, "pgNumType", ORDER.sectPr);
             if (kind === "cover") {
-              setWAttr(pgNum, "fmt", "lowerRoman"); setWAttr(pgNum, "start", 1);
-              ensureChild(xmlDoc, sect, "titlePg", ORDER.sectPr);
+              setWAttr(pgNum, "fmt", "lowerRoman");
+              if (firstOfKind) {
+                setWAttr(pgNum, "start", 1);
+                ensureChild(xmlDoc, sect, "titlePg", ORDER.sectPr);
+              }
             } else if (kind === "front") {
-              setWAttr(pgNum, "fmt", "lowerRoman"); setWAttr(pgNum, "start", romanStart);
+              setWAttr(pgNum, "fmt", "lowerRoman");
+              if (firstOfKind) setWAttr(pgNum, "start", romanStart);
             } else if (kind === "body") {
-              setWAttr(pgNum, "fmt", "decimal"); setWAttr(pgNum, "start", 1);
-            } else { // single section, no split possible
-              setWAttr(pgNum, "fmt", "decimal"); setWAttr(pgNum, "start", 1);
-              if (hasCover) ensureChild(xmlDoc, sect, "titlePg", ORDER.sectPr);
+              setWAttr(pgNum, "fmt", "decimal");
+              if (firstOfKind) setWAttr(pgNum, "start", 1);
+            } else { // single kind, possibly several orientation segments
+              setWAttr(pgNum, "fmt", "decimal");
+              if (firstOfKind) {
+                setWAttr(pgNum, "start", 1);
+                if (hasCover) ensureChild(xmlDoc, sect, "titlePg", ORDER.sectPr);
+              }
             }
           }
           if (origCols) sect.appendChild(origCols.cloneNode(true));
@@ -2142,60 +2256,70 @@
           return sect;
         };
 
-        // Section plan: [kind, boundaryParaIndex] — sectPr goes in the paragraph
-        // before the boundary; the last section's sectPr is body's final child.
-        let plan;
-        if (!optSectionBreaks) {
-          plan = [["single", -1]];
-          if (optPageNum) addLog('Section Break dimatikan: penomoran Romawi/Arab tidak dapat dipisah, dipakai satu section Arab mulai 1.', 'warn');
-        } else if (hasCover && frontStart > 0 && arabicStart > frontStart) {
-          plan = [["cover", frontStart], ["front", arabicStart], ["body", -1]];
-        } else if (hasCover && arabicStart > 0) {
-          plan = [["cover", arabicStart], ["body", -1]];
-        } else if (hasCover && frontStart > 0) {
-          plan = [["cover", frontStart], ["front", -1]];
-        } else if (frontStart >= 0 && arabicStart > frontStart) {
-          plan = [["front", arabicStart], ["body", -1]];
-        } else if (arabicStart > 0) {
-          plan = [["front", arabicStart], ["body", -1]];
-        } else if (frontStart >= 0 || hasCover) {
-          plan = [[hasCover ? "cover" : "front", -1]];
-          if (hasCover && frontStart < 0 && arabicStart < 0) plan = [["cover", -1]];
-        } else {
-          plan = [["body", -1]];
+        // Emit one section per segment. Segments with no surviving content
+        // (only removed empty paragraphs) are skipped; numbering restarts
+        // only on the first emitted segment of each kind.
+        if (!optSectionBreaks && optPageNum) {
+          addLog('Section Break dimatikan: penomoran Romawi/Arab tidak dapat dipisah, dipakai satu section Arab mulai 1' +
+            (det.landscapeRanges.length ? ' (rentang landscape tetap dipisah agar orientasinya dipertahankan).' : '.'), 'warn');
         }
-        // A lone cover plan still needs numbering for the rest: split at coverEnd.
-        if (plan.length === 1 && plan[0][0] === "cover" && coverEnd > 0 && coverEnd < paras.length) {
-          plan = [["cover", coverEnd], [frontStart > 0 ? "front" : "body", -1]];
-        }
-
+        const segmentHasContent = (seg) =>
+          paras.some(info => info.index >= seg.start && info.index < seg.end && info.el.parentNode) ||
+          det.tables.some(t => (t.afterPara + 0.5) >= seg.start && (t.afterPara + 0.5) < seg.end && t.el.parentNode);
+        let plan = segments.filter(segmentHasContent);
+        if (!plan.length) plan = segments.slice(0, 1);
+        const seenKinds = new Set();
         let countSections = 0;
-        plan.forEach(([kind, boundary]) => {
-          const sect = makeSectPr(kind);
+        plan.forEach((seg, segIdx) => {
+          const firstOfKind = !seenKinds.has(seg.kind);
+          seenKinds.add(seg.kind);
+          const sect = makeSectPr(seg.kind, seg.landscape, firstOfKind);
           countSections++;
-          if (boundary > 0) {
-            // Attach to the last surviving paragraph before the boundary.
-            let host = null;
-            for (let j = boundary - 1; j >= 0; j--) {
-              if (paras[j].el.parentNode) { host = paras[j]; break; }
+          if (segIdx === plan.length - 1) { body.appendChild(sect); return; }
+          // Host: last surviving child before the segment end. A sectPr can
+          // only live in a paragraph, so a segment ending in a table gets a
+          // tiny empty host paragraph right after that table.
+          let hostPara = null, hostSlot = -1, hostTable = null;
+          paras.forEach(info => {
+            if (info.index < seg.end && info.el.parentNode && info.index > hostSlot) {
+              hostSlot = info.index; hostPara = info.el; hostTable = null;
             }
-            if (host) {
-              let pPr = directChild(host.el, "pPr");
-              if (!pPr) { pPr = xmlDoc.createElementNS(W_NS, "w:pPr"); host.el.insertBefore(pPr, host.el.firstChild); }
-              removeChildren(pPr, "sectPr");
-              pPr.appendChild(sect);
-              reorderChildren(pPr, ORDER.pPr);
-              countPageBreaks++;
-            } else {
-              body.appendChild(sect);
+          });
+          det.tables.forEach(t => {
+            const slot = t.afterPara + 0.5;
+            if (slot < seg.end && t.el.parentNode && slot > hostSlot) {
+              hostSlot = slot; hostTable = t.el; hostPara = null;
             }
+          });
+          if (hostTable) {
+            hostPara = xmlDoc.createElementNS(W_NS, "w:p");
+            const hpPr = xmlDoc.createElementNS(W_NS, "w:pPr");
+            hostPara.appendChild(hpPr);
+            setParaProps(xmlDoc, hpPr, {
+              spacing: { line: 20, lineRule: "exact", before: 0, after: 0 },
+              jc: "left", ind: { firstLine: 0, left: 0, hanging: null }
+            });
+            const hr = xmlDoc.createElementNS(W_NS, "w:r");
+            const hrPr = xmlDoc.createElementNS(W_NS, "w:rPr");
+            setRunProps(xmlDoc, hrPr, { font: params.fontName, sizeHalfPt: 2 });
+            hr.appendChild(hrPr);
+            hostPara.appendChild(hr);
+            body.insertBefore(hostPara, hostTable.nextSibling);
+          }
+          if (hostPara) {
+            let pPr = directChild(hostPara, "pPr");
+            if (!pPr) { pPr = xmlDoc.createElementNS(W_NS, "w:pPr"); hostPara.insertBefore(pPr, hostPara.firstChild); }
+            removeChildren(pPr, "sectPr");
+            pPr.appendChild(sect);
+            reorderChildren(pPr, ORDER.pPr);
+            countPageBreaks++;
           } else {
             body.appendChild(sect);
           }
         });
 
         if (optPageNum) {
-          const kinds = plan.map(p => p[0]).join(" + ");
+          const kinds = plan.map(p => p.kind + (p.landscape ? " landscape" : "")).join(" + ");
           const arabicLabel = arabicStart >= 0 ? paras[arabicStart].trimmed : "-";
           addLog(`Section penomoran: ${kinds}. Sampul tanpa nomor (dihitung i), bagian awal Romawi mulai ${romanStart === 2 ? "ii" : romanStart}, nomor Arab mulai 1 di ${arabicLabel}. Footer diganti nomor halaman tengah bawah; header asli dipertahankan kecuali sampul.`, 'info');
         }
@@ -2211,6 +2335,17 @@
           else skippedTables++;
         });
         countTables = apaTables.size;
+        // Tables inside an original landscape range scale to the landscape
+        // text width; nested tables inherit their ancestor's orientation.
+        const landscapeTables = new Set(
+          det.tables.filter(t => det.inLandscape(t.afterPara + 0.5)).map(t => t.el));
+        const tableTextWidth = (tbl) => {
+          let node = tbl, landscape = false;
+          while (node) { if (landscapeTables.has(node)) { landscape = true; break; } node = node.parentNode; }
+          return landscape
+            ? params.paperH - 2 * cmToDxa(Math.min(params.mLeft, params.mRight))
+            : params.paperW - cmToDxa(params.mLeft) - cmToDxa(params.mRight);
+        };
         // Every table in the document (incl. nested/front-matter): cell
         // paragraphs never inherit first-line indent or spacing-after.
         toArray(xmlDoc.getElementsByTagNameNS(W_NS, "tbl")).forEach(tbl => {
@@ -2243,7 +2378,7 @@
           if (!directChild(tbl, "tblGrid") && rows.length) {
             const grid = xmlDoc.createElementNS(W_NS, "w:tblGrid");
             const cols = directChildren(rows[0], "tc").length || 1;
-            const w = Math.floor((params.paperW - cmToDxa(params.mLeft) - cmToDxa(params.mRight)) / cols);
+            const w = Math.floor(tableTextWidth(tbl) / cols);
             for (let c = 0; c < cols; c++) {
               const gc = xmlDoc.createElementNS(W_NS, "w:gridCol");
               setWAttr(gc, "w", w);
@@ -2253,7 +2388,7 @@
           }
           // Scale an over-wide grid down to the text width (proportionally),
           // so tables designed for Letter/A4 do not overflow B5/A5 pages.
-          const textWidthDxa = params.paperW - cmToDxa(params.mLeft) - cmToDxa(params.mRight);
+          const textWidthDxa = tableTextWidth(tbl);
           const gridEl = directChild(tbl, "tblGrid");
           if (gridEl) {
             const cols = directChildren(gridEl, "gridCol");
