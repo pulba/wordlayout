@@ -12,7 +12,7 @@ Live: https://wordlayout.pages.dev/
 2. Pilih preset, atau sesuaikan parameter margin/font/spasi.
 3. Unggah file `.docx` (atau klik **Test Sample** untuk dokumen contoh).
 4. Periksa panel **Hasil Deteksi Struktur**: sampul, bagian awal, dan titik
-   mulai nomor Arab yang terdeteksi. Bila BAB I tidak terdeteksi, pilih titik
+   mulai nomor Arab yang terdeteksi. Bila BAGIAN I/BAB I tidak terdeteksi, pilih titik
    mulai nomor Arab manual dari dropdown — alat ini tidak menebak.
 5. Klik **Format Sekarang & Download**. File hasil bernama
    `..._FORMATTED_...docx`; file asli tidak diubah.
@@ -25,10 +25,12 @@ Maksimal tiga section:
 |---|---|---|
 | Sampul | Halaman sampul | Kosong (Different First Page), tetapi dihitung `i` |
 | Bagian awal | Pengesahan, kata pengantar, daftar isi, abstrak | Romawi kecil mulai `ii` |
-| Inti | BAB I sampai lampiran | Arab mulai `1` di BAB I, menerus ke bab berikutnya, daftar pustaka, dan lampiran |
+| Inti | BAGIAN I/BAB I sampai lampiran | Arab mulai `1` di yang paling awal di antara BAGIAN I dan BAB 1, menerus ke bab berikutnya, daftar pustaka, dan lampiran |
 
 Tanpa sampul, bagian awal mulai `i`. Tanpa bagian awal, tidak ada nomor
-Romawi. Preset buku/novel tanpa Romawi: Arab menerus dari awal isi.
+Romawi. Bila ada BAGIAN I, halaman BAGIAN I adalah halaman Arab `1` —
+termasuk bila BAB 1 juga ada sesudahnya; tanpa BAB 1, BAGIAN I berperan
+sebagai awal isi. BAGIAN II/III meneruskan nomor sebagai halaman pembatas. Preset buku/novel tanpa Romawi: Arab menerus dari awal isi.
 Footer diganti nomor halaman tengah bawah pada section yang diatur; header
 asli dipertahankan kecuali pada sampul.
 
@@ -36,19 +38,27 @@ asli dipertahankan kecuali pada sampul.
 
 - Kertas, margin (termasuk mirror margins untuk cetak bolak-balik), font,
   ukuran, spasi, dan first-line indent sesuai preset.
-- Judul bagian awal, bab (termasuk judul dua baris), subbab `A.` / `1.1` /
-  `1.1.1`, daftar pustaka, dan lampiran bernomor dikenali sebagai heading.
-  Baris daftar isi manual dan kalimat isi yang diawali kata "Bab" tidak
-  dianggap bab.
+- Judul bagian awal (termasuk identitas modul dan petunjuk penggunaan),
+  pembatas BAGIAN I/II/III, bab (termasuk judul + subjudul beberapa baris),
+  subbab `A.` / `1.1` / `1.1.1`, daftar pustaka, dan lampiran bernomor
+  dikenali sebagai heading. Baris daftar isi manual, kalimat isi yang
+  diawali kata "Bab", dan item daftar bernomor tidak dianggap heading.
+- DAFTAR ISI yang kosong diisi field TOC dari heading terdeteksi (entri
+  langsung tampil; di Word klik kanan > Update Field untuk nomor halaman).
+  Gambar sampul yang melebihi lebar teks diskalakan proporsional.
+  Rangkaian paragraf kosong berlebih di isi dibersihkan.
 - Sampul, caption tabel/gambar, daftar, dan daftar pustaka (hanging indent)
   tidak kena first-line indent paragraf isi.
 - Kutipan panjang menjadi style Intense Quote bila checkbox aktif, termasuk
   kutipan blok akademik dan kutipan dengan sitasi. Dialog novel tidak diubah.
-- Tabel data di bagian inti diformat gaya APA: tanpa border vertikal, tiga
-  garis horizontal, header bold 10pt spasi tunggal dan berulang di tiap
-  halaman. Tabel di luar bagian inti (mis. tabel tanda tangan) tidak diubah.
-- Style dokumen asli dipertahankan; hanya Normal, Heading 1–3, dan Intense
-  Quote yang diperbarui/ditambahkan.
+- Paragraf sel SEMUA tabel dinormalisasi: first-line 0, spacing
+  before/after 0, spasi tunggal, rata kiri kecuali yang aslinya tengah.
+  Tabel data di bagian inti diformat gaya APA: tanpa border vertikal, tiga
+  garis horizontal, header bold 10pt dan berulang di tiap halaman; gaya
+  tabel berwarna asli dilepas agar tidak bertumpuk. Tabel di luar bagian
+  inti (mis. tabel tanda tangan) tidak di-APA-kan.
+- Style dokumen asli dipertahankan; hanya Normal, Heading 1–3, Intense
+  Quote, dan TOC 1–2 yang diperbarui/ditambahkan.
 - Spasi ganda dibersihkan. Format ulang file hasil aman (idempoten).
 
 ## Preset

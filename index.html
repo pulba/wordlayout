@@ -1106,30 +1106,43 @@
       "HALAMAN PERSEMBAHAN", "HALAMAN MOTTO", "HALAMAN JUDUL", "LEMBAR PENGESAHAN",
       "LEMBAR PERSETUJUAN", "PERNYATAAN TIDAK PLAGIAT", "PERNYATAAN ORISINALITAS",
       "PERNYATAAN KEASLIAN", "PERNYATAAN KEASLIAN TULISAN", "MOTTO", "PERSEMBAHAN",
-      "UCAPAN TERIMA KASIH", "KATA SAMBUTAN", "PRAKATA", "INTISARI", "RINGKASAN"
+      "UCAPAN TERIMA KASIH", "KATA SAMBUTAN", "PRAKATA", "INTISARI", "RINGKASAN",
+      "IDENTITAS MODUL", "PETUNJUK PENGGUNAAN MODUL", "PETUNJUK PENGGUNAAN"
     ]);
     function isFrontTitle(info) {
-      if (info.trimmed.length > 60 || info.text.indexOf("\t") !== -1) return false;
+      // List items are never headings (e.g. "Pernyataan komitmen pribadi.").
+      if (info.hasNumPr || info.trimmed.length > 60 || info.trimmed.indexOf("\t") !== -1) return false;
       const t = info.upper.replace(/[.:]+$/, "");
       if (FRONT_TITLES.has(t)) return true;
       if (/^(ABSTRAK|ABSTRACT|INTISARI)\b/.test(t) && t.length <= 45) return true;
       if (/^(HALAMAN|LEMBAR)\s+(PENGESAHAN|PERSETUJUAN|PERSEMBAHAN|MOTTO|JUDUL)\b/.test(t)) return true;
-      if (/^PERNYATAAN\b/.test(t) && t.length <= 45) return true;
+      if (/^PERNYATAAN\b/.test(t) && t.length <= 45 && !/[.!?]$/.test(info.trimmed)) return true;
+      if (/^(IDENTITAS|PETUNJUK)\b/.test(t) && t.length <= 45 && !/[.!?]$/.test(info.trimmed)) return true;
       return false;
     }
-    // Chapter heading: BAB <roman|arabic> [title]; rejects body sentences and TOC rows.
+    const ROMAN_NUM = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10 };
+    // Chapter/part heading: BAB|BAGIAN <roman|arabic> [title]. Leading tabs are
+    // tolerated (real books carry "\tBAB 1"); TOC rows are excluded by caller.
     function chapterMatch(info) {
-      if (info.trimmed.length > 80 || info.text.indexOf("\t") !== -1) return null;
+      if (info.hasNumPr || info.trimmed.length > 80 || info.trimmed.indexOf("\t") !== -1) return null;
       const m = info.upper.match(/^BAB\s+(X{0,3}(?:IX|IV|V?I{0,3})|\d{1,2})(?:\s+(.+))?$/);
       if (!m || !m[1]) return null;
       const rest = (m[2] || "").trim();
       if (rest && (rest.length > 60 || /[.!?]$/.test(rest))) return null;
-      const roman = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10 };
-      const num = /^\d+$/.test(m[1]) ? parseInt(m[1], 10) : (roman[m[1]] || 0);
+      const num = /^\d+$/.test(m[1]) ? parseInt(m[1], 10) : (ROMAN_NUM[m[1]] || 0);
+      return { num, rest };
+    }
+    function partMatch(info) {
+      if (info.hasNumPr || info.trimmed.length > 80 || info.trimmed.indexOf("\t") !== -1) return null;
+      const m = info.upper.match(/^BAGIAN\s+(X{0,3}(?:IX|IV|V?I{0,3})|\d{1,2})(?:\s+(.+))?$/);
+      if (!m || !m[1]) return null;
+      const rest = (m[2] || "").trim();
+      if (rest && (rest.length > 60 || /[.!?]$/.test(rest))) return null;
+      const num = /^\d+$/.test(m[1]) ? parseInt(m[1], 10) : (ROMAN_NUM[m[1]] || 0);
       return { num, rest };
     }
     function isBackTitle(info) {
-      if (info.trimmed.length > 60 || info.text.indexOf("\t") !== -1) return false;
+      if (info.hasNumPr || info.trimmed.length > 60 || info.trimmed.indexOf("\t") !== -1) return false;
       const t = info.upper.replace(/[.:]+$/, "");
       return t === "DAFTAR PUSTAKA" || t === "DAFTAR LITERATUR" || t === "DAFTAR REFERENSI" ||
         t === "REFERENSI" || t === "BIBLIOGRAFI" || t === "RIWAYAT HIDUP" ||
@@ -1153,32 +1166,48 @@
       });
 
       // Mark TOC region: entries after a DAFTAR ISI/TABEL/GAMBAR heading.
+      // The region ends at the first real heading (front/BAGIAN/BAB/back) or
+      // unknown title, so an empty DAFTAR ISI never swallows BAGIAN I/BAB 1.
       const tocSet = new Set();
       let inToc = false;
       paras.forEach(info => {
-        if (/^DAFTAR (ISI|TABEL|GAMBAR|LAMPIRAN)$/.test(info.upper)) { inToc = true; return; }
+        if (/^TOC[12]$/.test(info.styleId)) { tocSet.add(info.index); return; }
+        if (/^DAFTAR (ISI|TABEL|GAMBAR|LAMPIRAN)$/.test(info.upper) && !info.hasNumPr) { inToc = true; return; }
         if (inToc) {
           if (info.empty) return;
-          if (isTocEntry(info)) { tocSet.add(info.index); return; }
-          inToc = false;
+          if (isFrontTitle(info) || chapterMatch(info) || partMatch(info) || isBackTitle(info)) {
+            inToc = false;
+          } else if (isTocEntry(info)) { tocSet.add(info.index); return; }
+          else inToc = false;
         }
-        if (isTocEntry(info) && info.index > 0) tocSet.add(info.index);
+        if (isTocEntry(info) && info.index > 0 && !chapterMatch(info) && !partMatch(info)) tocSet.add(info.index);
       });
 
       const frontTitles = paras.filter(p => !tocSet.has(p.index) && isFrontTitle(p));
       const chapters = [];
+      const parts = [];
       paras.forEach(p => {
         if (tocSet.has(p.index)) return;
         const m = chapterMatch(p);
         if (m) chapters.push({ index: p.index, num: m.num, rest: m.rest });
+        const pm = partMatch(p);
+        if (pm) parts.push({ index: p.index, num: pm.num, rest: pm.rest });
       });
       const backTitles = paras.filter(p => !tocSet.has(p.index) && isBackTitle(p));
 
       const frontStart = frontTitles.length ? frontTitles[0].index : -1;
       let arabicAuto = -1, arabicWarn = "";
+      // BAGIAN I rule: Arabic starts at whichever comes first, BAGIAN I or BAB 1.
       const bab1 = chapters.find(c => c.num === 1);
-      if (bab1) arabicAuto = bab1.index;
-      else if (chapters.length) { arabicAuto = chapters[0].index; arabicWarn = "BAB I tidak ditemukan; nomor Arab dimulai di bab pertama yang terdeteksi."; }
+      const bagian1 = parts.find(c => c.num === 1);
+      if (bagian1 && bab1) arabicAuto = Math.min(bagian1.index, bab1.index);
+      else if (bagian1) arabicAuto = bagian1.index;
+      else if (bab1) arabicAuto = bab1.index;
+      else if (parts.length || chapters.length) {
+        arabicAuto = Math.min(parts.length ? parts[0].index : Infinity,
+          chapters.length ? chapters[0].index : Infinity);
+        arabicWarn = "BAGIAN I/BAB I tidak ditemukan; nomor Arab dimulai di pembatas/bab pertama yang terdeteksi.";
+      }
       else {
         const pend = paras.find(p => !tocSet.has(p.index) && p.upper === "PENDAHULUAN" &&
           (frontStart === -1 || p.index > frontStart));
@@ -1188,28 +1217,23 @@
       const firstContent = paras.find(p => !p.empty);
       const hasCover = !!firstContent && firstContent.index !== frontStart &&
         firstContent.index !== arabicAuto && !isFrontTitle(firstContent) && !chapterMatch(firstContent) &&
-        (frontStart > 0 || arabicAuto > 0);
+        !partMatch(firstContent) && (frontStart > 0 || arabicAuto > 0);
       const coverEnd = hasCover ? (frontStart > 0 ? frontStart : arabicAuto) : 0;
-      // Cover page estimate: explicit page breaks inside the cover region + 1.
-      let coverPages = 0;
-      if (hasCover) {
-        coverPages = 1;
-        let lastCover = coverEnd - 1;
-        while (lastCover > 0 && paras[lastCover].empty) lastCover--;
-        paras.slice(0, lastCover + 1).forEach(p => { coverPages += p.pageBreaks; });
-      }
+      // The cover counts as page i even when image + title page span two
+      // physical pages; front matter therefore always starts at ii.
+      const coverPages = hasCover ? 1 : 0;
 
       // Heading candidates for the manual dropdown.
       const candidates = [];
       paras.forEach(p => {
-        if (p.empty || tocSet.has(p.index) || p.trimmed.length > 80) return;
-        if (isFrontTitle(p) || chapterMatch(p) || isBackTitle(p) || p.upper === "PENDAHULUAN" ||
+        if (p.empty || tocSet.has(p.index) || p.trimmed.length > 80 || p.hasNumPr) return;
+        if (isFrontTitle(p) || chapterMatch(p) || partMatch(p) || isBackTitle(p) || p.upper === "PENDAHULUAN" ||
             /^Heading[12]$/.test(p.styleId)) {
           candidates.push({ index: p.index, label: p.trimmed.slice(0, 60) });
         }
       });
 
-      return { body, paras, tables, tocSet, frontTitles, chapters, backTitles,
+      return { body, paras, tables, tocSet, frontTitles, chapters, parts, backTitles,
         frontStart, arabicAuto, arabicWarn, hasCover, coverEnd, coverPages, candidates };
     }
 
@@ -1218,7 +1242,7 @@
       parts.push(det.hasCover ? "Sampul terdeteksi" : "Sampul tidak terdeteksi");
       parts.push(det.frontStart >= 0 ? "Bagian awal: " + det.paras[det.frontStart].trimmed : "Bagian awal tidak terdeteksi");
       if (det.arabicAuto >= 0) parts.push("Awal nomor Arab: " + det.paras[det.arabicAuto].trimmed);
-      else parts.push("BAB I tidak terdeteksi — pilih titik mulai nomor Arab manual atau matikan");
+      else parts.push("BAGIAN I/BAB I tidak terdeteksi — pilih titik mulai nomor Arab manual atau matikan");
       if (det.arabicWarn) parts.push(det.arabicWarn);
       return parts.join(" · ");
     }
@@ -1453,7 +1477,13 @@
           rPr: { font: params.fontName, sizeHalfPt: params.fontHalfPt, color: "000000", bold: true, caps: false } },
         { id: "IntenseQuote", name: "Intense Quote", basedOn: "Normal", prio: 29,
           pPr: { spacing: { before: 180, after: 180, line: params.lineSpacingVal, lineRule: "auto" }, jc: "both", ind: { left: 720, right: 720, firstLine: 0, hanging: null } },
-          rPr: { font: params.fontName, sizeHalfPt: params.fontHalfPt, color: "000000", italic: true } }
+          rPr: { font: params.fontName, sizeHalfPt: params.fontHalfPt, color: "000000", italic: true } },
+        { id: "TOC1", name: "toc 1", basedOn: "Normal", prio: 39,
+          pPr: { spacing: { before: 0, after: 0, line: 240, lineRule: "auto" }, jc: "left", ind: { left: 0, firstLine: 0, hanging: null } },
+          rPr: { font: params.fontName, sizeHalfPt: params.fontHalfPt, color: "000000" } },
+        { id: "TOC2", name: "toc 2", basedOn: "Normal", prio: 40,
+          pPr: { spacing: { before: 0, after: 0, line: 240, lineRule: "auto" }, jc: "left", ind: { left: 360, firstLine: 0, hanging: null } },
+          rPr: { font: params.fontName, sizeHalfPt: params.fontHalfPt, color: "000000" } }
       ];
       defs.forEach(def => {
         let style = directChildren(root, "style").find(s => wAttr(s, "styleId") === def.id);
@@ -1593,25 +1623,34 @@
         addLog('Deteksi: ' + detectionSummary(det), 'info');
         if (det.arabicWarn && choice === "auto") addLog(det.arabicWarn, 'warn');
         if (arabicStart < 0 && !arabicOff && !isBookPreset) {
-          addLog('BAB I tidak terdeteksi: nomor Arab tidak dipasang. Pilih titik mulai manual pada panel deteksi bila perlu.', 'warn');
+          addLog('BAGIAN I/BAB I tidak terdeteksi: nomor Arab tidak dipasang. Pilih titik mulai manual pada panel deteksi bila perlu.', 'warn');
         }
 
         // ---- Classify paragraphs ----
         const chapterIdx = new Set(det.chapters.map(c => c.index));
+        const partIdx = new Set(det.parts.map(c => c.index));
         const frontIdx = new Set(det.frontTitles.map(p => p.index));
         const backIdx = new Set(det.backTitles.map(p => p.index));
-        const titleLineIdx = new Set(); // second line of a two-line chapter/lampiran title
+        const titleLineIdx = new Set(); // title/subtitle lines of BAB/BAGIAN/LAMPIRAN
         const nextContent = i => { for (let j = i + 1; j < paras.length; j++) if (!paras[j].empty) return j; return -1; };
-        det.chapters.concat(det.backTitles.map(p => ({ index: p.index, rest: "" }))).forEach(c => {
+        const looksTitleLine = n => n && n.trimmed.length <= 70 && !n.hasNumPr &&
+          !det.tocSet.has(n.index) && !isFrontTitle(n) && !chapterMatch(n) && !partMatch(n) &&
+          !isBackTitle(n) && !/[.!?]$/.test(n.trimmed) &&
+          (n.upper === n.trimmed.replace(/\s+/g, " ") || n.jc === "center");
+        det.chapters.concat(det.parts, det.backTitles.map(p => ({ index: p.index, rest: "" }))).forEach(c => {
           const info = paras[c.index];
-          const alone = chapterIdx.has(c.index) ? !c.rest : /^LAMPIRAN(\s+\d+)?$/.test(info.upper);
+          const alone = (chapterIdx.has(c.index) || partIdx.has(c.index)) ? !c.rest :
+            /^LAMPIRAN(\s+\d+)?$/.test(info.upper);
           if (!alone) return;
-          const j = nextContent(c.index);
-          if (j < 0) return;
-          const n = paras[j];
-          if (n.trimmed.length <= 60 && !det.tocSet.has(j) && !isFrontTitle(n) && !chapterMatch(n) &&
-              (n.upper === n.trimmed.replace(/\s+/g, " ") || n.jc === "center")) {
+          // Up to two following lines: title, then subtitle (all-caps/centered).
+          let j = nextContent(c.index);
+          for (let k = 0; k < 2 && j >= 0; k++) {
+            const n = paras[j];
+            if (!looksTitleLine(n)) break;
+            // A subtitle must be all-caps or centered, not a body sentence.
+            if (k === 1 && n.upper !== n.trimmed.replace(/\s+/g, " ") && n.jc !== "center") break;
             titleLineIdx.add(j);
+            j = nextContent(j);
           }
         });
         const refsStart = det.backTitles.find(p => /PUSTAKA|LITERATUR|REFERENSI|BIBLIOGRAFI/.test(p.upper));
@@ -1676,24 +1715,24 @@
             normalizeRuns(p, {});
             return;
           }
-          if (frontIdx.has(i) || chapterIdx.has(i) || backIdx.has(i) || titleLineIdx.has(i)) {
+          if (frontIdx.has(i) || chapterIdx.has(i) || partIdx.has(i) || backIdx.has(i) || titleLineIdx.has(i)) {
             countHeadings++;
             const isBoundaryStart = i === frontStart || i === arabicStart;
             const wantBreak = !titleLineIdx.has(i) && i > 0 && !isBoundaryStart &&
-              (chapterIdx.has(i) || backIdx.has(i) || (frontIdx.has(i) && optPageBreakFront));
+              (chapterIdx.has(i) || partIdx.has(i) || backIdx.has(i) || (frontIdx.has(i) && optPageBreakFront));
             if (wantBreak) countPageBreaks++;
             setParaProps(xmlDoc, pPr, {
               styleId: "Heading1", keepNext: true, pageBreakBefore: !!wantBreak,
               spacing: { before: 0, after: 240, line: params.lineSpacingVal, lineRule: "auto" },
               jc: "center", ind: { firstLine: 0, left: 0, hanging: null }
             });
-            if (chapterIdx.has(i)) {
+            if (chapterIdx.has(i) || partIdx.has(i)) {
               toArray(p.getElementsByTagNameNS(W_NS, "t")).forEach(t => { t.textContent = t.textContent.toUpperCase(); });
             }
             normalizeRuns(p, { bold: true });
             return;
           }
-          if (info.styleId === "Heading1") {
+          if (info.styleId === "Heading1" && !info.hasNumPr) {
             countHeadings++;
             const wantBreak = i > 0 && i !== frontStart && i !== arabicStart;
             if (wantBreak) countPageBreaks++;
@@ -1708,11 +1747,11 @@
           // Sub-chapters: A. / 1.1 = H2, 1.1.1 / short numbered title = H3.
           const t = info.trimmed;
           let subLevel = 0;
-          if (/^\d+\.\d+\.\d+\s+\S/.test(t) && t.length < 90 && !/[.?!]$/.test(t)) subLevel = 3;
-          else if (/^\d+\.\d+\s+\S/.test(t) && t.length < 90 && !/[.?!]$/.test(t)) subLevel = 2;
-          else if (/^[A-Z]\.\s+[A-Z0-9]/.test(t) && t.length < 80 && !/[.?!]$/.test(t)) subLevel = 2;
-          else if (/^\d+\.\s+[A-Z]/.test(t) && t.length < 80 && !/[.?!]$/.test(t) && !isList) subLevel = 3;
-          else if (/^Heading[23]$/.test(info.styleId)) subLevel = parseInt(info.styleId.slice(-1), 10);
+          if (!isList && /^\d+\.\d+\.\d+\s+\S/.test(t) && t.length < 90 && !/[.?!]$/.test(t)) subLevel = 3;
+          else if (!isList && /^\d+\.\d+\s+\S/.test(t) && t.length < 90 && !/[.?!]$/.test(t)) subLevel = 2;
+          else if (!isList && /^[A-Z]\.\s+[A-Z0-9]/.test(t) && t.length < 80 && !/[.?!]$/.test(t)) subLevel = 2;
+          else if (!isList && /^\d+\.\s+[A-Z]/.test(t) && t.length < 80 && !/[.?!]$/.test(t)) subLevel = 3;
+          else if (!isList && /^Heading[23]$/.test(info.styleId)) subLevel = parseInt(info.styleId.slice(-1), 10);
           if (subLevel) {
             countHeadings++;
             setParaProps(xmlDoc, pPr, {
@@ -1788,6 +1827,116 @@
           normalizeRuns(p, {});
         });
 
+        // ---- Empty DAFTAR ISI: insert a TOC field with cached entries ----
+        // Cached entries render immediately in Word/LibreOffice; the field lets
+        // Word refresh page numbers (updateFields). No page numbers are invented.
+        let tocInserted = 0;
+        const daftarIsi = paras.find(p => p.upper === "DAFTAR ISI" && frontIdx.has(p.index));
+        const hasTocField = toArray(xmlDoc.getElementsByTagNameNS(W_NS, "instrText"))
+          .some(el => /\bTOC\b/.test(el.textContent || ""));
+        const hasManualToc = daftarIsi && paras.some(p => p.index > daftarIsi.index && det.tocSet.has(p.index));
+        if (daftarIsi && !hasTocField && !hasManualToc) {
+          const entries = [];
+          paras.forEach(info => {
+            if (det.tocSet.has(info.index) || info.index === daftarIsi.index) return;
+            const pPr = directChild(info.el, "pPr");
+            const st = pPr ? directChild(pPr, "pStyle") : null;
+            const styleId = st ? wAttr(st, "val") : "";
+            if (titleLineIdx.has(info.index)) {
+              const last = entries[entries.length - 1];
+              if (last && last.level === 1 && !last.hasTitle) {
+                last.text += " — " + paraText(info.el).trim();
+                last.hasTitle = true;
+              }
+              return;
+            }
+            if (styleId === "Heading1" || styleId === "Heading2") {
+              entries.push({ level: styleId === "Heading1" ? 1 : 2, text: paraText(info.el).trim() });
+            }
+          });
+          if (entries.length) {
+            const mkRun = (build) => {
+              const r = xmlDoc.createElementNS(W_NS, "w:r");
+              build(r);
+              return r;
+            };
+            const fldRun = (type) => mkRun(r => {
+              const f = xmlDoc.createElementNS(W_NS, "w:fldChar");
+              setWAttr(f, "fldCharType", type);
+              r.appendChild(f);
+            });
+            let ref = daftarIsi.el.nextSibling;
+            entries.forEach((entry, ei) => {
+              const p = xmlDoc.createElementNS(W_NS, "w:p");
+              const pPr = xmlDoc.createElementNS(W_NS, "w:pPr");
+              p.appendChild(pPr);
+              setParaProps(xmlDoc, pPr, {
+                styleId: "TOC" + entry.level,
+                spacing: { before: 0, after: 0, line: 240, lineRule: "auto" },
+                jc: "left", ind: { left: entry.level === 2 ? 360 : 0, firstLine: 0, hanging: null }
+              });
+              if (ei === 0) {
+                p.appendChild(fldRun("begin"));
+                p.appendChild(mkRun(r => {
+                  const instr = xmlDoc.createElementNS(W_NS, "w:instrText");
+                  instr.setAttribute("xml:space", "preserve");
+                  instr.textContent = ' TOC \\o "1-2" \\h \\z \\u ';
+                  r.appendChild(instr);
+                }));
+                p.appendChild(fldRun("separate"));
+              }
+              p.appendChild(mkRun(r => {
+                const t = xmlDoc.createElementNS(W_NS, "w:t");
+                t.setAttribute("xml:space", "preserve");
+                t.textContent = entry.text;
+                r.appendChild(t);
+              }));
+              if (ei === entries.length - 1) p.appendChild(fldRun("end"));
+              normalizeRuns(p, {});
+              body.insertBefore(p, ref);
+            });
+            tocInserted = entries.length;
+            addLog(`DAFTAR ISI kosong diisi ${tocInserted} entri dari heading terdeteksi (field TOC; di Word klik kanan > Update Field untuk nomor halaman).`, 'success');
+          }
+        }
+
+        // ---- Cover image: scale inline drawing down to the text width ----
+        if (hasCover) {
+          const textWidthEmu = (params.paperW - cmToDxa(params.mLeft) - cmToDxa(params.mRight)) * 635;
+          paras.slice(0, coverEnd).forEach(info => {
+            ["extent", "ext"].forEach(tag => {
+              toArray(info.el.getElementsByTagName("*")).forEach(el => {
+                if (el.localName !== tag) return;
+                const cx = parseInt(el.getAttribute("cx") || "0", 10);
+                const cy = parseInt(el.getAttribute("cy") || "0", 10);
+                if (cx > textWidthEmu && cy > 0) {
+                  el.setAttribute("cx", String(Math.round(textWidthEmu)));
+                  el.setAttribute("cy", String(Math.round(cy * textWidthEmu / cx)));
+                }
+              });
+            });
+          });
+        }
+
+        // ---- Collapse runs of empty paragraphs (keep at most one) ----
+        let removedEmpty = 0, prevEmpty = false;
+        paras.forEach(info => {
+          const pPr = directChild(info.el, "pPr");
+          const protectedPara = info.hasDrawing || info.pageBreaks > 0 ||
+            (pPr && directChild(pPr, "sectPr"));
+          if (info.empty && !protectedPara && !(hasCover && info.index < coverEnd)) {
+            if (prevEmpty && info.el.parentNode) {
+              info.el.parentNode.removeChild(info.el);
+              removedEmpty++;
+              return;
+            }
+            prevEmpty = true;
+          } else if (!info.empty || protectedPara) {
+            prevEmpty = false;
+          }
+        });
+        if (removedEmpty) addLog(`${removedEmpty} paragraf kosong berlebih dibersihkan (maksimal satu berurutan di isi).`, 'info');
+
         // ---- Clean page breaks / empty paragraphs colliding with new breaks ----
         const breakStarts = new Set();
         if (frontStart > 0) breakStarts.add(frontStart);
@@ -1849,13 +1998,17 @@
         // Settings: mirror margins live here, not in sectPr.
         let settingsDoc = await loadXmlPart(zip, "word/settings.xml");
         const hadEvenOdd = settingsDoc && !!directChild(settingsDoc.documentElement, "evenAndOddHeaders");
-        if (params.isMirror || settingsDoc) {
+        if (params.isMirror || settingsDoc || tocInserted) {
           if (!settingsDoc) {
             settingsDoc = new DOMParser().parseFromString(
               `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings xmlns:w="${W_NS}"></w:settings>`, "text/xml");
           }
           if (params.isMirror) ensureChild(xmlDoc, settingsDoc.documentElement, "mirrorMargins", ORDER.settings);
           else removeChildren(settingsDoc.documentElement, "mirrorMargins");
+          if (tocInserted) {
+            const uf = ensureChild(xmlDoc, settingsDoc.documentElement, "updateFields", ORDER.settings);
+            setWAttr(uf, "val", "true");
+          }
           reorderChildren(settingsDoc.documentElement, ORDER.settings);
           zip.file("word/settings.xml", serializeXml(settingsDoc));
           ensureRelationship(relsDoc, R_NS + "/settings", "settings.xml");
@@ -2000,39 +2153,49 @@
 
         if (optPageNum) {
           const kinds = plan.map(p => p[0]).join(" + ");
-          addLog(`Section penomoran: ${kinds}. Sampul tanpa nomor (dihitung i), bagian awal Romawi mulai ${romanStart === 2 ? "ii" : romanStart}, BAB I Arab mulai 1. Footer diganti nomor halaman tengah bawah; header asli dipertahankan kecuali sampul.`, 'info');
+          const arabicLabel = arabicStart >= 0 ? paras[arabicStart].trimmed : "-";
+          addLog(`Section penomoran: ${kinds}. Sampul tanpa nomor (dihitung i), bagian awal Romawi mulai ${romanStart === 2 ? "ii" : romanStart}, nomor Arab mulai 1 di ${arabicLabel}. Footer diganti nomor halaman tengah bawah; header asli dipertahankan kecuali sampul.`, 'info');
         }
 
-        // ---- Tables: APA only for data tables inside the body region ----
-        let countTables = 0, skippedTables = 0;
+        // ---- Tables: normalize every cell; APA styling only for body data ----
+        let countTables = 0, skippedTables = 0, normalizedCells = 0;
+        const tableThreshold = /^\d+$/.test(choice) ? arabicStart :
+          (det.arabicAuto >= 0 ? det.arabicAuto : arabicStart);
+        const apaTables = new Set();
         det.tables.forEach(tblInfo => {
-          const tableThreshold = /^\d+$/.test(choice) ? arabicStart :
-            (det.arabicAuto >= 0 ? det.arabicAuto : arabicStart);
           const inBody = tableThreshold >= 0 ? tblInfo.afterPara >= tableThreshold : isBookPreset;
-          if (!optFixTables || !inBody) { skippedTables++; return; }
-          countTables++;
-          const tbl = tblInfo.el;
+          if (optFixTables && inBody) apaTables.add(tblInfo.el);
+          else skippedTables++;
+        });
+        countTables = apaTables.size;
+        // Every table in the document (incl. nested/front-matter): cell
+        // paragraphs never inherit first-line indent or spacing-after.
+        toArray(xmlDoc.getElementsByTagNameNS(W_NS, "tbl")).forEach(tbl => {
+          const isApa = apaTables.has(tbl);
           let tblPr = directChild(tbl, "tblPr");
           if (!tblPr) { tblPr = xmlDoc.createElementNS(W_NS, "w:tblPr"); tbl.insertBefore(tblPr, tbl.firstChild); }
-          removeChildren(tblPr, "tblBorders");
-          const borders = insertOrdered(xmlDoc, tblPr, "tblBorders", ORDER.tblPr);
-          [["top", "single"], ["left", "none"], ["bottom", "single"], ["right", "none"],
-           ["insideH", "none"], ["insideV", "none"]].forEach(([side, val]) => {
-            const b = insertOrdered(xmlDoc, borders, side, ORDER.borders);
-            setWAttr(b, "val", val);
-            if (val === "single") { setWAttr(b, "sz", "6"); setWAttr(b, "space", "0"); setWAttr(b, "color", "000000"); }
-          });
-          reorderChildren(borders, ORDER.borders);
-          if (!directChild(tblPr, "tblCellMar")) {
-            const mar = insertOrdered(xmlDoc, tblPr, "tblCellMar", ORDER.tblPr);
-            [["top", 0], ["left", 108], ["bottom", 0], ["right", 108]].forEach(([side, w]) => {
-              const m = xmlDoc.createElementNS(W_NS, "w:" + side);
-              setWAttr(m, "w", w); setWAttr(m, "type", "dxa");
-              mar.appendChild(m);
+          if (isApa) {
+            // APA borders replace the colored table style, never stack on it.
+            removeChildren(tblPr, "tblStyle");
+            removeChildren(tblPr, "tblBorders");
+            const borders = insertOrdered(xmlDoc, tblPr, "tblBorders", ORDER.tblPr);
+            [["top", "single"], ["left", "none"], ["bottom", "single"], ["right", "none"],
+             ["insideH", "none"], ["insideV", "none"]].forEach(([side, val]) => {
+              const b = insertOrdered(xmlDoc, borders, side, ORDER.borders);
+              setWAttr(b, "val", val);
+              if (val === "single") { setWAttr(b, "sz", "6"); setWAttr(b, "space", "0"); setWAttr(b, "color", "000000"); }
             });
+            reorderChildren(borders, ORDER.borders);
+            if (!directChild(tblPr, "tblCellMar")) {
+              const mar = insertOrdered(xmlDoc, tblPr, "tblCellMar", ORDER.tblPr);
+              [["top", 0], ["left", 108], ["bottom", 0], ["right", 108]].forEach(([side, w]) => {
+                const m = xmlDoc.createElementNS(W_NS, "w:" + side);
+                setWAttr(m, "w", w); setWAttr(m, "type", "dxa");
+                mar.appendChild(m);
+              });
+            }
           }
           reorderChildren(tblPr, ORDER.tblPr);
-          // Ensure tblGrid exists (schema: tblPr, tblGrid, tr+).
           const rows = directChildren(tbl, "tr");
           if (!directChild(tbl, "tblGrid") && rows.length) {
             const grid = xmlDoc.createElementNS(W_NS, "w:tblGrid");
@@ -2045,8 +2208,35 @@
             }
             tbl.insertBefore(grid, rows[0]);
           }
+          // Scale an over-wide grid down to the text width (proportionally),
+          // so tables designed for Letter/A4 do not overflow B5/A5 pages.
+          const textWidthDxa = params.paperW - cmToDxa(params.mLeft) - cmToDxa(params.mRight);
+          const gridEl = directChild(tbl, "tblGrid");
+          if (gridEl) {
+            const cols = directChildren(gridEl, "gridCol");
+            const total = cols.reduce((sum, c) => sum + (parseInt(wAttr(c, "w") || "0", 10) || 0), 0);
+            if (total > textWidthDxa && total > 0) {
+              const widths = cols.map(c => Math.max(200,
+                Math.floor((parseInt(wAttr(c, "w") || "0", 10) || 0) * textWidthDxa / total)));
+              cols.forEach((c, ci) => setWAttr(c, "w", widths[ci]));
+              rows.forEach(row => {
+                directChildren(row, "tc").forEach((cell, ci) => {
+                  if (widths[ci] === undefined) return;
+                  let tcPr = directChild(cell, "tcPr");
+                  if (!tcPr) { tcPr = xmlDoc.createElementNS(W_NS, "w:tcPr"); cell.insertBefore(tcPr, cell.firstChild); }
+                  const tcW = ensureChild(xmlDoc, tcPr, "tcW", ORDER.tcPr);
+                  setWAttr(tcW, "w", widths[ci]);
+                  setWAttr(tcW, "type", "dxa");
+                });
+              });
+              const tblW = ensureChild(xmlDoc, tblPr, "tblW", ORDER.tblPr);
+              setWAttr(tblW, "w", textWidthDxa);
+              setWAttr(tblW, "type", "dxa");
+              reorderChildren(tblPr, ORDER.tblPr);
+            }
+          }
           rows.forEach((row, rowIdx) => {
-            if (rowIdx === 0) {
+            if (isApa && rowIdx === 0) {
               let trPr = directChild(row, "trPr");
               if (!trPr) { trPr = xmlDoc.createElementNS(W_NS, "w:trPr"); row.insertBefore(trPr, row.firstChild); }
               ensureChild(xmlDoc, trPr, "tblHeader", ORDER.trPr);
@@ -2055,7 +2245,7 @@
             directChildren(row, "tc").forEach(cell => {
               let tcPr = directChild(cell, "tcPr");
               if (!tcPr) { tcPr = xmlDoc.createElementNS(W_NS, "w:tcPr"); cell.insertBefore(tcPr, cell.firstChild); }
-              if (rowIdx === 0) {
+              if (isApa && rowIdx === 0) {
                 const tcBorders = ensureChild(xmlDoc, tcPr, "tcBorders", ORDER.tcPr);
                 removeChildren(tcBorders, "bottom");
                 const b = insertOrdered(xmlDoc, tcBorders, "bottom", ORDER.borders);
@@ -2067,18 +2257,24 @@
               directChildren(cell, "p").forEach(cellP => {
                 let cpPr = directChild(cellP, "pPr");
                 if (!cpPr) { cpPr = xmlDoc.createElementNS(W_NS, "w:pPr"); cellP.insertBefore(cpPr, cellP.firstChild); }
+                const jcEl = directChild(cpPr, "jc");
+                const origJc = jcEl ? wAttr(jcEl, "val") : null;
                 setParaProps(xmlDoc, cpPr, {
                   spacing: { line: 240, lineRule: "auto", before: 0, after: 0 },
-                  jc: rowIdx === 0 ? "center" : undefined,
+                  // Narrow columns: left unless originally centered; never justify.
+                  jc: (isApa && rowIdx === 0) || origJc === "center" ? "center" : "left",
                   ind: { firstLine: 0, left: 0, hanging: null }
                 });
-                normalizeRuns(cellP, { sizeHalfPt: 20, bold: rowIdx === 0 ? true : undefined });
+                normalizedCells++;
+                normalizeRuns(cellP, isApa
+                  ? { sizeHalfPt: 20, bold: rowIdx === 0 ? true : undefined }
+                  : {});
               });
             });
           });
         });
-        if (countTables) addLog(`${countTables} tabel data diformat APA (header bold 10pt, spasi tunggal).`, 'success');
-        if (skippedTables) addLog(`${skippedTables} tabel di luar bagian inti tidak diubah (bukan tabel data).`, 'info');
+        if (countTables) addLog(`${countTables} tabel data diformat APA (header bold 10pt, spasi tunggal, gaya tabel berwarna dilepas).`, 'success');
+        if (skippedTables) addLog(`${skippedTables} tabel di luar bagian inti tidak di-APA-kan, tetapi ${normalizedCells} paragraf sel semua tabel dinormalisasi (first-line 0, spacing 0, spasi tunggal).`, 'info');
         if (countQuotes) addLog(`${countQuotes} kutipan panjang diformat Intense Quote.`, 'success');
 
         zip.file("word/document.xml", serializeXml(xmlDoc));
