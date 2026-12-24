@@ -1,75 +1,70 @@
-# WordLayout Pro ⚡
-> **MS Word Auto-Formatter & Layout Engine** — Otomasi format karya ilmiah, skripsi, buku cetak, dan novel sesuai pedoman baku dalam hitungan detik.
+# WordLayout Pro
 
----
+Auto-formatter dokumen Word (`.docx`) untuk karya ilmiah, skripsi, buku cetak,
+dan novel. Satu file `index.html`, pemrosesan 100% di browser (OpenXML via
+JSZip dari CDN) — dokumen tidak diunggah ke server.
 
-## 📌 Ringkasan Proyek
+Live: https://wordlayout.pages.dev/
 
-**WordLayout Pro** memformat naskah mentah (`.docx`) menjadi dokumen rapi siap cetak atau siap sidang tanpa perlu penataan margin, section break, penomoran halaman, tabel, dan spasi manual.
+## Cara pakai
 
-Tersedia dalam dua mode:
-1. **Web App Standalone (`index.html`)**: Berjalan 100% di browser lokal (Client-Side OpenXML via JSZip, aman tanpa upload server).
-2. **VBA Macro Module (`WordLayoutPro_Macro.bas`)**: Eksekusi 1-klik langsung di dalam Microsoft Word.
+1. Buka situsnya, atau buka `index.html` langsung di browser modern.
+2. Pilih preset, atau sesuaikan parameter margin/font/spasi.
+3. Unggah file `.docx` (atau klik **Test Sample** untuk dokumen contoh).
+4. Periksa panel **Hasil Deteksi Struktur**: sampul, bagian awal, dan titik
+   mulai nomor Arab yang terdeteksi. Bila BAB I tidak terdeteksi, pilih titik
+   mulai nomor Arab manual dari dropdown — alat ini tidak menebak.
+5. Klik **Format Sekarang & Download**. File hasil bernama
+   `..._FORMATTED_...docx`; file asli tidak diubah.
 
----
+## Penomoran halaman
 
-## 🎯 Fitur Utama
+Maksimal tiga section:
 
-- **⚡ Otomasi Section & Page Breaks**:
-  - **Section 1 (Cover/Sampul)**: `Different First Page` aktif, nomor halaman **kosong**.
-  - **Section 2 (Bagian Awal)**: Nomor halaman **Romawi Kecil (`i, ii, iii`)**, posisi **Bottom Center** (Plain Number 2), mulai dari `1` (`i`).
-  - **Section 3+ (Bagian Inti BAB I dst)**: Nomor halaman **Angka Biasa (`1, 2, 3`)**, posisi **Bottom Center**, *Start at* = `1` di BAB I, bersambung otomatis ke bab-bab berikutnya.
-- **💬 Auto Intense Quote Detection**:
-  - Mendeteksi kutipan bertanda petik dua (`"..."`, `“...”`, `«...»`) dengan panjang $\ge 70$ karakter (> 1 baris).
-  - Otomatis mengubahnya menjadi style *Intense Quote* (border atas-bawah, margin kiri-kanan $1.27\text{ cm}$, teks miring/italic, justify).
-- **📊 Auto-Format Tabel APA 7th Edition**:
-  - Menghapus border vertikal.
-  - Memasang 3 border horizontal standar (atas header, bawah header, dan bawah tabel).
-  - Format teks header tebal (*bold*), 10pt, spasi tunggal (1.0).
-- **🧹 Text Cleanup**:
-  - Menghapus spasi ganda berlebih (*multiple spaces*).
-  - Merapikan indentasi paragraf pertama (*first-line indent*).
+| Section | Isi | Nomor |
+|---|---|---|
+| Sampul | Halaman sampul | Kosong (Different First Page), tetapi dihitung `i` |
+| Bagian awal | Pengesahan, kata pengantar, daftar isi, abstrak | Romawi kecil mulai `ii` |
+| Inti | BAB I sampai lampiran | Arab mulai `1` di BAB I, menerus ke bab berikutnya, daftar pustaka, dan lampiran |
 
----
+Tanpa sampul, bagian awal mulai `i`. Tanpa bagian awal, tidak ada nomor
+Romawi. Preset buku/novel tanpa Romawi: Arab menerus dari awal isi.
+Footer diganti nomor halaman tengah bawah pada section yang diatur; header
+asli dipertahankan kecuali pada sampul.
 
-## ⚙️ Preset Layout Tersedia
+## Yang diformat
 
-| Preset | Kertas | Margins (Kiri-Atas-Kanan-Bawah) | Font | Spasi | First-Line Indent | Nomor Halaman |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Karya Ilmiah Standar** | A4 | $4 - 3 - 3 - 3\text{ cm}$ | Arial 11pt | 1.5 | $1.27\text{ cm}$ | Bottom Center (Romawi / Arab) |
-| **Buku Cetak Mirror** | B5 ($18.2 \times 25.7\text{ cm}$) | Inside $2.5$, Top $2.5$, Outside $2.0$, Bottom $2.0\text{ cm}$ | Book Antiqua 10.5pt | 1.15 | $0.68\text{ cm}$ | Bottom Center + Intense Quote |
-| **Skripsi Nasional** | A4 | $4 - 4 - 3 - 3\text{ cm}$ | Times New Roman 12pt | 2.0 (Double) | $1.27\text{ cm}$ | Bottom Center (Romawi / Arab) |
-| **Novel Cetak A5** | A5 ($14.8 \times 21.0\text{ cm}$) | Inside $2.0$, Top $2.0$, Outside $1.5$, Bottom $1.5\text{ cm}$ | Garamond 11pt | 1.15 | $0.68\text{ cm}$ | Bottom Center + Intense Quote |
+- Kertas, margin (termasuk mirror margins untuk cetak bolak-balik), font,
+  ukuran, spasi, dan first-line indent sesuai preset.
+- Judul bagian awal, bab (termasuk judul dua baris), subbab `A.` / `1.1` /
+  `1.1.1`, daftar pustaka, dan lampiran bernomor dikenali sebagai heading.
+  Baris daftar isi manual dan kalimat isi yang diawali kata "Bab" tidak
+  dianggap bab.
+- Sampul, caption tabel/gambar, daftar, dan daftar pustaka (hanging indent)
+  tidak kena first-line indent paragraf isi.
+- Kutipan panjang menjadi style Intense Quote bila checkbox aktif, termasuk
+  kutipan blok akademik dan kutipan dengan sitasi. Dialog novel tidak diubah.
+- Tabel data di bagian inti diformat gaya APA: tanpa border vertikal, tiga
+  garis horizontal, header bold 10pt spasi tunggal dan berulang di tiap
+  halaman. Tabel di luar bagian inti (mis. tabel tanda tangan) tidak diubah.
+- Style dokumen asli dipertahankan; hanya Normal, Heading 1–3, dan Intense
+  Quote yang diperbarui/ditambahkan.
+- Spasi ganda dibersihkan. Format ulang file hasil aman (idempoten).
 
----
+## Preset
 
-## 🚀 Panduan Penggunaan
+| Preset | Kertas | Margin kiri-atas-kanan-bawah | Font | Spasi | Indent |
+|---|---|---|---|---|---|
+| Karya Ilmiah Standar | A4 | 4-3-3-3 cm | Arial 11pt | 1.5 | 1.27 cm |
+| Buku Cetak (Mirror) | B5 18.2×25.7 cm | 2.5-2.5-2.0-2.0 cm | Book Antiqua 10.5pt | 1.15 | 0.68 cm |
+| Skripsi Standar | A4 | 4-4-3-3 cm | Times New Roman 12pt | 2.0 | 1.27 cm |
+| Novel Cetak (A5) | A5 14.8×21.0 cm | 2.0-2.0-1.5-1.5 cm | Garamond 11pt | 1.15 | 0.68 cm |
 
-### 1. Menggunakan Web App (`index.html`)
+## Catatan
 
-1. Buka file [index.html](file:///c:/Users/WinproX11/Documents/TEMPLATE/index.html) di browser apa saja (Chrome, Edge, Firefox).
-2. Pilih salah satu **Preset Layout** di panel kiri (atau sesuaikan parameter margin & font jika diperlukan).
-3. Unggah file naskah berformat `.docx` ke area dropzone (atau klik tombol **🧪 Test Sample Dokumen** untuk mencoba draft bawaan).
-4. Klik **⚡ Format Sekarang & Download**.
-5. File hasil formatting akan langsung terunduh otomatis (`..._FORMATTED_...docx`).
-
-### 2. Menggunakan Macro VBA di MS Word (`WordLayoutPro_Macro.bas`)
-
-1. Buka dokumen Word Anda di Microsoft Word.
-2. Tekan kombinasi tombol `Alt + F11` untuk membuka **VBA Editor**.
-3. Pilih menu **File** > **Import File...**, lalu pilih file [WordLayoutPro_Macro.bas](file:///c:/Users/WinproX11/Documents/TEMPLATE/WordLayoutPro_Macro.bas).
-4. Tutup VBA Editor (`Alt + Q`).
-5. Jalankan Macro melalui menu **View** > **Macros** (`Alt + F8`):
-   - `Format_Skripsi_Lengkap` untuk Karya Ilmiah Standar.
-   - `Format_Buku_Cetak_Mirror` untuk Buku Cetak B5 Mirror.
-   - `Format_Novel_Cetak_A5` untuk Novel A5 Mirror.
-
----
-
-
-
-## 🛠️ Persyaratan Sistem
-
-- **Web Formatter**: Browser modern dengan dukungan JavaScript ES6+ (Google Chrome, Microsoft Edge, Mozilla Firefox, Safari).
-- **VBA Macro**: Microsoft Word 2016 / 2019 / 2021 / Office 365 (Windows / macOS).
-- **Format File**: `.docx` (Office OpenXML).
+- Format file yang didukung hanya `.docx` (Office OpenXML), maks. 50 MB.
+- JSZip dan font antarmuka dimuat dari CDN, jadi membuka halaman pertama
+  kali butuh koneksi internet; pemrosesan dokumennya sendiri lokal.
+- Selalu periksa hasil akhir di Microsoft Word/LibreOffice sebelum dicetak
+  atau dikumpulkan, terutama titik mulai nomor Arab pada dokumen yang
+  strukturnya tidak baku.
