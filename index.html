@@ -1277,7 +1277,30 @@
         }
       });
       const wlNums = wordLayoutNumIds(numberingDoc);
-      paras.forEach(info => { info.isWordLayoutList = info.hasNumPr && wlNums.has(info.numId); });
+      // Native numbering format per numId/ilvl, so title-like native items
+      // under an adopted A. heading can join the same hierarchy instance.
+      const numFormats = new Map();
+      if (numberingDoc) {
+        const absById = new Map();
+        directChildren(numberingDoc.documentElement, "abstractNum").forEach(a =>
+          absById.set(parseInt(wAttr(a, "abstractNumId") || "-1", 10), a));
+        directChildren(numberingDoc.documentElement, "num").forEach(n => {
+          const absEl = directChild(n, "abstractNumId");
+          const abs = absEl && absById.get(parseInt(wAttr(absEl, "val") || "-2", 10));
+          if (!abs) return;
+          const fmts = {};
+          directChildren(abs, "lvl").forEach(l => {
+            const fmt = directChild(l, "numFmt");
+            fmts[parseInt(wAttr(l, "ilvl") || "0", 10)] = fmt ? wAttr(fmt, "val") : "";
+          });
+          numFormats.set(parseInt(wAttr(n, "numId") || "0", 10), fmts);
+        });
+      }
+      paras.forEach(info => {
+        info.isWordLayoutList = info.hasNumPr && wlNums.has(info.numId);
+        const fmts = numFormats.get(info.numId);
+        info.numFmt = fmts ? (fmts[info.numIlvl] || "") : "";
+      });
 
       // Mark TOC region: entries after a DAFTAR ISI/TABEL/GAMBAR heading.
       // The region ends at the first real heading (front/BAGIAN/BAB/back) or
@@ -1377,7 +1400,7 @@
       const reset = () => { active = { A: false, one: false, a: false, oneParen: false }; };
       let group = 0;
       let counters = [0, 0, 0, 0, 0]; // A, 1, a, 1), a)
-      const newGroup = () => { group++; counters = [0, 0, 0, 0, 0]; reset(); };
+      const newGroup = () => { group++; counters = [0, 0, 0, 0, 0]; reset(); nativeA = false; };
       const letters = (n, upper) => {
         let s = "";
         while (n > 0) { n--; s = String.fromCharCode((upper ? 65 : 97) + (n % 26)) + s; n = Math.floor(n / 26); }
@@ -1398,6 +1421,7 @@
       // author-intended restart (e.g. A. again under a new UNIT title that
       // is not a Heading 1): honour it instead of continuing O, P, Q...
       let lastUnitIndex = -99;
+      let nativeA = false; // current A. came from native Word numbering
       const labelFor = (level, manual, index) => {
         // Only A. gets a fresh numbering instance on manual restart, and
         // only right after a UNIT/MODUL divider title: an "A. AKTIVITAS"
@@ -1442,6 +1466,29 @@
         // "C. Materi" printed by Word) must be adopted into our numbering:
         // leaving it native orphans the 1. items below in a fresh num
         // instance with no level-0 parent, and Word hides their labels.
+        // Native numbered title items under a native A. heading (e.g.
+        // "Sidang BPUPKI" under B. Peta Konsep, ListParagraph "Pengertian
+        // dan Kedudukan Konstitusi" under C. Materi) belong to the same
+        // hierarchy: adopt them as 1. (decimal) / a. (lowerLetter) in the
+        // parent's WordLayout instance instead of leaving a separate
+        // native instance whose label/indent Word renders differently.
+        if (info.hasNumPr && nativeA && active.A && titleLike(t) &&
+            !/^Heading/.test(info.styleId) && info.numIlvl <= 1) {
+          if (info.numFmt === "decimal") {
+            const hl = depth >= 3 ? 3 : 0;
+            if (!hl) counts.demotedH3++;
+            counts.one++;
+            map.set(i, { kind: "one", level: 1, headingLevel: hl, titleLike: true, auto: true, group, label: labelFor(1, 0, i) });
+            active.one = true; active.a = false; active.oneParen = false;
+            return;
+          }
+          if (info.numFmt === "lowerLetter" && active.one) {
+            counts.a++;
+            map.set(i, { kind: "a", level: 2, headingLevel: 0, titleLike: true, auto: true, group, label: labelFor(2, 0, i) });
+            active.a = true; active.oneParen = false;
+            return;
+          }
+        }
         if ((info.hasNumPr && !/^Heading[23]$/.test(info.styleId)) || /^List/.test(info.styleId)) return;
         if (/^(Tabel|Gambar|Table|Figure)\s+\d/.test(t) || /^Sumber\s*:/i.test(t)) return;
         let m;
@@ -1462,6 +1509,7 @@
           const labelA = labelFor(0, m[1].charCodeAt(0) - 64, i);
           map.set(i, { kind: "A", level: 0, headingLevel: hl, titleLike: true, auto: true, group, label: labelA });
           active = { A: true, one: false, a: false, oneParen: false };
+          nativeA = false;
         } else if (/^\d{1,3}\.\s+\S/.test(t) &&
             (active.A || titleLike(t) || info.styleId === "Heading3")) {
           // Short "1. Judul" is a Heading 3 candidate; a long numbered
@@ -1490,9 +1538,10 @@
             counts.A++;
             map.set(i, { kind: "A", level: 0, headingLevel: hl, titleLike: true, auto: true, group, label: labelFor(0, 0, i) });
             active = { A: true, one: false, a: false, oneParen: false };
+            nativeA = true;
           } else {
             map.set(i, { kind: "h2", level: 0, headingLevel: hl, titleLike: true });
-            reset();
+            reset(); nativeA = false;
           }
         } else if (info.styleId === "Heading3") {
           const hl = depth >= 3 ? 3 : 0;
@@ -1940,16 +1989,22 @@
         const numId = numPr && directChild(numPr, "numId");
         if (numId) {
           styleNumIds.set(wAttr(st, "styleId"), parseInt(wAttr(numId, "val") || "-2", 10));
-          if (/^List/.test(wAttr(st, "styleId") || "")) usedNums.add(styleNumIds.get(wAttr(st, "styleId")));
+          usedNums.add(styleNumIds.get(wAttr(st, "styleId")));
         }
       });
+      // One door: every numbering definition still referenced by any
+      // output paragraph or style is reset to the tight scheme, including
+      // native heading numbering and definitions adopted paragraphs came
+      // from (other paragraphs may still reference them).
       paras.forEach(info => {
-        if (/^List/.test(info.styleId) && styleNumIds.has(info.styleId)) usedNums.add(styleNumIds.get(info.styleId));
-        if (!info.hasNumPr || info.isWordLayoutList) return;
-        const hier = hierarchy.map.get(info.index);
-        if (hier && hier.auto) return; // adopted: gets WordLayout numbering
-        if (/^Heading/.test(info.styleId)) return;
-        usedNums.add(info.numId);
+        if (styleNumIds.has(info.styleId)) usedNums.add(styleNumIds.get(info.styleId));
+        if (info.hasNumPr && !info.isWordLayoutList) usedNums.add(info.numId);
+      });
+      if (stylesDoc) directChildren(stylesDoc.documentElement, "style").forEach(st => {
+        if (wAttr(st, "styleId") !== "ListParagraph") return;
+        const pPr = directChild(st, "pPr");
+        if (!pPr) return;
+        setParaProps(stylesDoc, pPr, { ind: { left: 227, hanging: 227, firstLine: null } });
       });
       if (!usedNums.size) return 0;
       const absById = new Map();
@@ -1965,6 +2020,28 @@
         done.add(abs);
         directChildren(abs, "lvl").forEach(l => {
           const lvl = parseInt(wAttr(l, "ilvl") || "0", 10);
+          const left = lvl * 360 + 227;
+          const suff = directChild(l, "suff");
+          if (suff) setWAttr(suff, "val", "tab");
+          let pPr = directChild(l, "pPr");
+          if (!pPr) { pPr = numberingDoc.createElementNS(W_NS, "w:pPr"); l.appendChild(pPr); }
+          removeChildren(pPr, "tabs");
+          const tabs = numberingDoc.createElementNS(W_NS, "w:tabs");
+          const tab = numberingDoc.createElementNS(W_NS, "w:tab");
+          setWAttr(tab, "val", "num"); setWAttr(tab, "pos", left);
+          tabs.appendChild(tab); pPr.insertBefore(tabs, pPr.firstChild);
+          let ind = directChild(pPr, "ind");
+          if (!ind) { ind = numberingDoc.createElementNS(W_NS, "w:ind"); pPr.appendChild(ind); }
+          setWAttr(ind, "left", left); setWAttr(ind, "hanging", 227);
+          removeWAttr(ind, "firstLine");
+          changed++;
+        });
+        // lvlOverride can carry its own far indents (Aligned 1,9 cm /
+        // Text indent 2,54 cm in Word's dialog): reset those too.
+        directChildren(n, "lvlOverride").forEach(ov => {
+          const l = directChild(ov, "lvl");
+          if (!l) return;
+          const lvl = parseInt(wAttr(ov, "ilvl") || wAttr(l, "ilvl") || "0", 10);
           const left = lvl * 360 + 227;
           const suff = directChild(l, "suff");
           if (suff) setWAttr(suff, "val", "tab");
@@ -2351,7 +2428,7 @@
             });
             normalizeRuns(p, { bold: hier.titleLike });
             // Body text under a./1)/a) aligns with the item's first letter.
-            continuationLeft = hier.level >= 2 ? lefts[hier.level] : 0;
+            continuationLeft = hier.level >= 1 ? lefts[hier.level] : 0;
             return;
           }
           if (info.isWordLayoutList) {
@@ -2406,7 +2483,9 @@
               ind: { left: lvl * 360 + 227, hanging: 227, firstLine: null }
             });
             normalizeRuns(p, {});
-            continuationLeft = 0;
+            // Short native list title (e.g. numbered "Sidang BPUPKI" kept
+            // native): its continuation aligns with the item text.
+            continuationLeft = t.length < 80 && !/[.!?]$/.test(t) ? lvl * 360 + 227 : 0;
             return;
           }
           if (optIntenseQuote && continuationLeft === 0 && (info.styleId === "IntenseQuote" || isQuotePara(info, currentPresetKey))) { // list continuation is never a block quote

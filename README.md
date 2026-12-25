@@ -70,7 +70,11 @@ asli dipertahankan kecuali pada sampul.
   indent tanpa first-line indent sehingga baris lanjutan dan isi paragraf
   di bawah item dalam sejajar huruf pertama teks, bukan nomornya.
   Heading 2/3 yang sudah bernomor otomatis bawaan Word diadopsi ke
-  penomoran ini agar poin di bawahnya tidak kehilangan label. List bullet
+  penomoran ini agar poin di bawahnya tidak kehilangan label, termasuk
+  item judul bernomor bawaan di bawahnya (mis. poin Peta Konsep) yang
+  masuk instance yang sama dengan induknya. Semua definisi penomoran
+  yang masih dirujuk output, termasuk lewat style dan lvlOverride,
+  direset ke standar rapat yang sama. List bullet
   dan nomor asli Word indentasinya direset ke standar rapat yang sama
   (penanda di indent level, teks 0,40 cm sesudahnya). Sampul, wilayah
   daftar isi, tabel, dan daftar pustaka tidak disentuh pola ini;
