@@ -9,7 +9,10 @@ Live: https://wordlayout.pages.dev/
 ## Cara pakai
 
 1. Buka situsnya, atau buka `index.html` langsung di browser modern.
-2. Pilih preset, atau sesuaikan parameter margin/font/spasi.
+2. Pilih preset, atau sesuaikan parameter margin/font/spasi. Atur juga
+   **Kedalaman Heading**: Heading 1 saja, Heading 1 + 2, atau
+   Heading 1 + 2 + 3 (bawaan). Level di bawah kedalaman terpilih menjadi
+   list biasa dan tidak masuk daftar isi.
 3. Unggah file `.docx` (atau klik **Test Sample** untuk dokumen contoh).
 4. Periksa panel **Hasil Deteksi Struktur**: sampul, bagian awal, dan titik
    mulai nomor Arab yang terdeteksi. Bila BAGIAN I/BAB I tidak terdeteksi, pilih titik
@@ -50,10 +53,26 @@ asli dipertahankan kecuali pada sampul.
 - Judul bagian awal (termasuk identitas modul dan petunjuk penggunaan),
   pembatas BAGIAN I/II/III, bab (termasuk judul + subjudul beberapa baris),
   subbab `A.` / `1.1` / `1.1.1`, daftar pustaka, dan lampiran bernomor
-  dikenali sebagai heading. Baris daftar isi manual, kalimat isi yang
-  diawali kata "Bab", dan item daftar bernomor tidak dianggap heading.
-- DAFTAR ISI yang kosong diisi field TOC dari heading terdeteksi (entri
-  langsung tampil; di Word klik kanan > Update Field untuk nomor halaman).
+  dikenali sebagai heading, dibatasi kedalaman heading terpilih. Baris
+  daftar isi manual, kalimat isi yang diawali kata "Bab", dan item daftar
+  bernomor tidak dianggap heading.
+- List bertingkat pola Indonesia dikenali dari urutan konteks:
+  judul besar → `A.` → `1.` → `a.` → `1)` → `a)`. Level hanya aktif di
+  bawah induknya (`a.` butuh `1.` aktif, `1)` butuh `a.`, `a)` butuh
+  `1)`). Nomor manual di teks dilepas dan diganti **penomoran otomatis
+  Word** (numbering multilevel) dengan restart: `A, B, C, D` mulai lagi
+  dari `A` setiap ganti bab/judul besar atau section break (termasuk
+  sesudah judul UNIT/MODUL), `1, 2, 3` restart dari `1` setiap `A` baru,
+  `a, b, c` reset dari `a` setiap poin `1/2/3` baru, `1)` reset setiap
+  `a` baru, `a)` reset setiap `1)` baru. Item berindentasi bertingkat
+  dengan hanging indent tanpa first-line indent. Sampul, wilayah daftar
+  isi, tabel, daftar pustaka, dan list asli Word (numPr) tidak disentuh
+  pola ini; memformat ulang hasil WordLayout tidak menggandakan nomor.
+  Panel deteksi dan log menyebut jumlah tiap level dan heading yang
+  diturunkan menjadi list.
+- DAFTAR ISI yang kosong diisi field TOC dari heading terdeteksi sesuai
+  kedalaman terpilih (entri langsung tampil; di Word klik kanan > Update
+  Field untuk nomor halaman).
   Gambar sampul yang melebihi lebar teks diskalakan proporsional.
   Rangkaian paragraf kosong berlebih di isi dibersihkan.
 - Sampul, caption tabel/gambar, daftar, dan daftar pustaka (hanging indent)
@@ -67,7 +86,7 @@ asli dipertahankan kecuali pada sampul.
   tabel berwarna asli dilepas agar tidak bertumpuk. Tabel di luar bagian
   inti (mis. tabel tanda tangan) tidak di-APA-kan.
 - Style dokumen asli dipertahankan; hanya Normal, Heading 1–3, Intense
-  Quote, dan TOC 1–2 yang diperbarui/ditambahkan.
+  Quote, dan TOC 1–3 yang diperbarui/ditambahkan.
 - Spasi ganda dibersihkan. Format ulang file hasil aman (idempoten).
 
 ## Preset

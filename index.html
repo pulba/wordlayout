@@ -755,6 +755,14 @@
               </select>
             </div>
             <div class="form-group">
+              <label>Kedalaman Heading</label>
+              <select id="param-heading-depth" class="form-control" onchange="onHeadingDepthChange()">
+                <option value="1">Heading 1 saja</option>
+                <option value="2">Heading 1 + 2</option>
+                <option value="3" selected>Heading 1 + 2 + 3</option>
+              </select>
+            </div>
+            <div class="form-group">
               <label>Font Utama</label>
               <select id="param-font" class="form-control">
                 <option value="Arial">Arial</option>
@@ -1109,13 +1117,19 @@
       toArray(p.getElementsByTagNameNS(W_NS, "br")).forEach(br => {
         if (wAttr(br, "type") === "page") pageBreaks++;
       });
+      const numPr = pPr ? directChild(pPr, "numPr") : null;
+      const numIdEl = numPr ? directChild(numPr, "numId") : null;
+      const ilvlEl = numPr ? directChild(numPr, "ilvl") : null;
       return {
         el: p, index, text, trimmed,
         upper: trimmed.toUpperCase().replace(/\s+/g, " "),
         styleId: pStyle ? (wAttr(pStyle, "val") || "") : "",
         jc: jc ? wAttr(jc, "val") : null,
         indLeft: ind && wAttr(ind, "left") ? parseInt(wAttr(ind, "left"), 10) : 0,
-        hasNumPr: !!(pPr && directChild(pPr, "numPr")),
+        hasNumPr: !!numPr,
+        numId: numIdEl ? parseInt(wAttr(numIdEl, "val") || "0", 10) : 0,
+        numIlvl: ilvlEl ? parseInt(wAttr(ilvlEl, "val") || "0", 10) : 0,
+        isWordLayoutList: false,
         empty: trimmed === "" && !hasDrawing,
         hasDrawing, pageBreaks
       };
@@ -1176,8 +1190,30 @@
         (info.text.indexOf("\t") !== -1 && /\s([0-9]+|[ivxlcdm]+)$/i.test(info.trimmed));
     }
 
+    // numIds belonging to our own auto-numbering (abstractNum named
+    // "WordLayoutList"), so reformatting recognises its own output.
+    function wordLayoutNumIds(numberingDoc) {
+      const ids = new Set();
+      if (!numberingDoc) return ids;
+      const root = numberingDoc.documentElement;
+      const wlAbstract = new Set();
+      directChildren(root, "abstractNum").forEach(a => {
+        const name = directChild(a, "name");
+        if (name && wAttr(name, "val") === "WordLayoutList") {
+          wlAbstract.add(parseInt(wAttr(a, "abstractNumId") || "-1", 10));
+        }
+      });
+      directChildren(root, "num").forEach(n => {
+        const abs = directChild(n, "abstractNumId");
+        if (abs && wlAbstract.has(parseInt(wAttr(abs, "val") || "-2", 10))) {
+          ids.add(parseInt(wAttr(n, "numId") || "0", 10));
+        }
+      });
+      return ids;
+    }
+
     // Detect cover / front matter / chapters without touching the document.
-    function detectStructure(xmlDoc) {
+    function detectStructure(xmlDoc, numberingDoc) {
       const body = xmlDoc.getElementsByTagNameNS(W_NS, "body")[0];
       const paras = [];
       const tables = [];
@@ -1230,13 +1266,25 @@
       }
       const inLandscape = (slot) => landscapeRanges.some(r => slot >= r.start && slot < r.end);
 
+      // Paragraphs starting a new original section (previous paragraph
+      // carries a sectPr): A. numbering restarts there.
+      const sectionStarts = new Set();
+      paras.forEach(info => {
+        const pPr = directChild(info.el, "pPr");
+        if (pPr && directChild(pPr, "sectPr") && info.index + 1 < paras.length) {
+          sectionStarts.add(info.index + 1);
+        }
+      });
+      const wlNums = wordLayoutNumIds(numberingDoc);
+      paras.forEach(info => { info.isWordLayoutList = info.hasNumPr && wlNums.has(info.numId); });
+
       // Mark TOC region: entries after a DAFTAR ISI/TABEL/GAMBAR heading.
       // The region ends at the first real heading (front/BAGIAN/BAB/back) or
       // unknown title, so an empty DAFTAR ISI never swallows BAGIAN I/BAB 1.
       const tocSet = new Set();
       let inToc = false;
       paras.forEach(info => {
-        if (/^TOC[12]$/.test(info.styleId)) { tocSet.add(info.index); return; }
+        if (/^TOC[123]$/.test(info.styleId)) { tocSet.add(info.index); return; }
         if (/^DAFTAR (ISI|TABEL|GAMBAR|LAMPIRAN)$/.test(info.upper) && !info.hasNumPr) { inToc = true; return; }
         if (inToc) {
           if (info.empty) return;
@@ -1300,7 +1348,164 @@
 
       return { body, paras, tables, tocSet, frontTitles, chapters, parts, backTitles,
         frontStart, arabicAuto, arabicWarn, hasCover, coverEnd, coverPages, candidates,
-        landscapeRanges, inLandscape };
+        landscapeRanges, inLandscape, sectionStarts };
+    }
+
+    // Indonesian list hierarchy, detected by sequence context, not pattern
+    // alone: Judul besar (H1) -> A. -> 1. -> a. -> 1) -> a). A level only
+    // activates under its parent (a. needs an active 1., 1) an active a.,
+    // a) an active 1)); a new A./H1/H2 resets everything below it. Cover,
+    // TOC region, bibliography, tables (not top-level paras) and native
+    // numPr/List paragraphs are never touched. Manual numbers are replaced
+    // by real Word auto-numbering: A. restarts at each chapter/section,
+    // 1. restarts at each A., a. resets at each 1., 1) at each a., a) at
+    // each 1). `group` identifies the chapter/section numbering instance,
+    // `label` is the simulated printed label (for the cached TOC).
+    // headingLevel 0 = plain list item at `level`.
+    function analyzeListHierarchy(det, depth) {
+      const map = new Map();
+      const counts = { A: 0, one: 0, a: 0, oneParen: 0, aParen: 0, demotedH2: 0, demotedH3: 0 };
+      const frontIdx = new Set(det.frontTitles.map(p => p.index));
+      const chapterIdx = new Set(det.chapters.map(c => c.index));
+      const partIdx = new Set(det.parts.map(c => c.index));
+      const backIdx = new Set(det.backTitles.map(p => p.index));
+      const refsStart = det.backTitles.find(p => /PUSTAKA|LITERATUR|REFERENSI|BIBLIOGRAFI/.test(p.upper));
+      const refsEnd = refsStart ? (det.backTitles.find(p => p.index > refsStart.index) || {}).index : undefined;
+      const coverEnd = det.frontStart > 0 ? det.frontStart : (det.arabicAuto > 0 ? det.arabicAuto : 0);
+      let active = { A: false, one: false, a: false, oneParen: false };
+      const reset = () => { active = { A: false, one: false, a: false, oneParen: false }; };
+      let group = 0;
+      let counters = [0, 0, 0, 0, 0]; // A, 1, a, 1), a)
+      const newGroup = () => { group++; counters = [0, 0, 0, 0, 0]; reset(); };
+      const letters = (n, upper) => {
+        let s = "";
+        while (n > 0) { n--; s = String.fromCharCode((upper ? 65 : 97) + (n % 26)) + s; n = Math.floor(n / 26); }
+        return s;
+      };
+      // Advance the counter at `level`, reset everything below, return label.
+      const advance = (level) => {
+        counters[level]++;
+        for (let k = level + 1; k < 5; k++) counters[k] = 0;
+        const n = counters[level];
+        return level === 0 ? letters(n, true) + "." :
+          level === 1 ? n + "." :
+          level === 2 ? letters(n, false) + "." :
+          level === 3 ? n + ")" : letters(n, false) + ")";
+      };
+      const autoKinds = ["A", "one", "a", "oneParen", "aParen"];
+      // A manual label restarting at A/1/a/1)/a) mid-sequence signals an
+      // author-intended restart (e.g. A. again under a new UNIT title that
+      // is not a Heading 1): honour it instead of continuing O, P, Q...
+      let lastUnitIndex = -99;
+      const labelFor = (level, manual, index) => {
+        // Only A. gets a fresh numbering instance on manual restart, and
+        // only right after a UNIT/MODUL divider title: an "A. AKTIVITAS"
+        // acronym label mid-unit must not restart the A/B/C sequence.
+        // Sublevels restart via lvlRestart when their parent advances.
+        if (level === 0 && manual === 1 && counters[0] >= 1 && index - lastUnitIndex <= 6) newGroup();
+        return advance(level);
+      };
+      const titleLike = t => t.length < 80 && !/[.!?]$/.test(t);
+      const numTitleLike = t => t.length < 90 && !/[.!?]$/.test(t); // 1.1 / 1.1.1 titles run longer
+      det.paras.forEach(info => {
+        const i = info.index, t = info.trimmed;
+        if (det.sectionStarts && det.sectionStarts.has(i)) newGroup();
+        if (info.empty || i < coverEnd || det.tocSet.has(i)) return;
+        if (refsStart && i > refsStart.index && (refsEnd === undefined || i < refsEnd)) { reset(); return; }
+        if (frontIdx.has(i) || chapterIdx.has(i) || partIdx.has(i) || backIdx.has(i) ||
+            (info.styleId === "Heading1" && !info.isWordLayoutList) || info.upper === "PENDAHULUAN") { newGroup(); return; }
+        if (info.isWordLayoutList) {
+          // Our own auto-numbered output being reformatted: the label lives
+          // in numbering.xml, not in the text. Re-derive kind from ilvl.
+          const level = Math.min(Math.max(info.numIlvl, 0), 4);
+          const kind = autoKinds[level];
+          counts[kind]++;
+          const isTitle = titleLike(t);
+          let hl = 0;
+          if (level === 0) hl = depth >= 2 ? 2 : 0;
+          else if (level === 1) hl = depth >= 3 && isTitle ? 3 : 0;
+          if (!hl && level === 0) counts.demotedH2++;
+          if (!hl && level === 1 && isTitle) counts.demotedH3++;
+          if (level === 0 && counters[0] >= 1 && i - lastUnitIndex <= 6) newGroup();
+          map.set(i, { kind, level, headingLevel: hl, titleLike: isTitle,
+            auto: true, group, label: advance(level) });
+          active.A = level >= 0; active.one = level >= 1;
+          active.a = level >= 2; active.oneParen = level >= 3;
+          if (level === 0) { active.one = false; active.a = false; active.oneParen = false; }
+          if (level === 1) { active.a = false; active.oneParen = false; }
+          if (level === 2) active.oneParen = false;
+          return;
+        }
+        if (/^(UNIT|MODUL)\s+\d+\b/.test(info.upper) && titleLike(t)) lastUnitIndex = i;
+        if (info.hasNumPr || /^List/.test(info.styleId)) return; // native list stays native
+        if (/^(Tabel|Gambar|Table|Figure)\s+\d/.test(t) || /^Sumber\s*:/i.test(t)) return;
+        let m;
+        if (/^\d+\.\d+\.\d+\s+\S/.test(t) && numTitleLike(t)) {
+          const hl = depth >= 3 ? 3 : 0;
+          if (!hl) counts.demotedH3++;
+          map.set(i, { kind: "num3", level: 1, headingLevel: hl, titleLike: true });
+          active.one = true; active.a = false; active.oneParen = false;
+        } else if (/^\d+\.\d+\s+\S/.test(t) && numTitleLike(t)) {
+          const hl = depth >= 2 ? 2 : 0;
+          if (!hl) counts.demotedH2++;
+          map.set(i, { kind: "num2", level: 0, headingLevel: hl, titleLike: true });
+          reset();
+        } else if ((m = t.match(/^([A-Z])\.\s+[A-Z0-9]/)) && titleLike(t)) {
+          const hl = depth >= 2 ? 2 : 0;
+          if (!hl) counts.demotedH2++;
+          counts.A++;
+          const labelA = labelFor(0, m[1].charCodeAt(0) - 64, i);
+          map.set(i, { kind: "A", level: 0, headingLevel: hl, titleLike: true, auto: true, group, label: labelA });
+          active = { A: true, one: false, a: false, oneParen: false };
+        } else if (/^\d{1,3}\.\s+\S/.test(t) &&
+            (active.A || titleLike(t) || info.styleId === "Heading3")) {
+          // Short "1. Judul" is a Heading 3 candidate; a long numbered
+          // sentence under A. is a plain list item at any depth.
+          const isTitle = titleLike(t) && /^[A-Z0-9]/.test(t.replace(/^\d{1,3}\.\s+/, ""));
+          const hl = depth >= 3 && isTitle ? 3 : 0;
+          if (!hl && isTitle) counts.demotedH3++;
+          counts.one++;
+          map.set(i, { kind: "one", level: 1, headingLevel: hl, titleLike: isTitle, auto: true, group, label: labelFor(1, parseInt(t, 10), i) });
+          active.one = true; active.a = false; active.oneParen = false;
+        } else if (/^[a-z]\.\s+\S/.test(t) && active.one) {
+          counts.a++;
+          map.set(i, { kind: "a", level: 2, headingLevel: 0, titleLike: titleLike(t), auto: true, group, label: labelFor(2, t.charCodeAt(0) - 96, i) });
+          active.a = true; active.oneParen = false;
+        } else if (/^\d{1,3}\)\s+\S/.test(t) && active.a) {
+          counts.oneParen++;
+          map.set(i, { kind: "oneParen", level: 3, headingLevel: 0, titleLike: titleLike(t), auto: true, group, label: labelFor(3, parseInt(t, 10), i) });
+          active.oneParen = true;
+        } else if (/^[a-z]\)\s+\S/.test(t) && active.oneParen) {
+          counts.aParen++;
+          map.set(i, { kind: "aParen", level: 4, headingLevel: 0, titleLike: titleLike(t), auto: true, group, label: labelFor(4, t.charCodeAt(0) - 96, i) });
+        } else if (info.styleId === "Heading2") {
+          const hl = depth >= 2 ? 2 : 0;
+          if (!hl) counts.demotedH2++;
+          map.set(i, { kind: "h2", level: 0, headingLevel: hl, titleLike: true });
+          reset();
+        } else if (info.styleId === "Heading3") {
+          const hl = depth >= 3 ? 3 : 0;
+          if (!hl) counts.demotedH3++;
+          map.set(i, { kind: "h3", level: 1, headingLevel: hl, titleLike: true });
+          active.one = true; active.a = false; active.oneParen = false;
+        }
+      });
+      return { map, counts };
+    }
+    function headingDepthValue() {
+      const el = document.getElementById('param-heading-depth');
+      const v = el ? parseInt(el.value, 10) : 3;
+      return v >= 1 && v <= 3 ? v : 3;
+    }
+    function hierarchySummary(det, depth) {
+      const c = analyzeListHierarchy(det, depth).counts;
+      const label = depth === 1 ? "Heading 1 saja" : depth === 2 ? "Heading 1 + 2" : "Heading 1 + 2 + 3";
+      return `Kedalaman heading: ${label} · Penomoran otomatis A. ${c.A} · 1. ${c.one} · a. ${c.a} · 1) ${c.oneParen} · a) ${c.aParen} (A restart tiap bab/section, 1 restart tiap A, a reset tiap poin)` +
+        (c.demotedH3 ? ` · Heading 3 jadi list ${c.demotedH3}` : "") +
+        (c.demotedH2 ? ` · Heading 2 jadi list ${c.demotedH2}` : "");
+    }
+    function onHeadingDepthChange() {
+      if (currentFile) analyzeCurrentFile();
     }
 
     function detectionSummary(det) {
@@ -1313,6 +1518,7 @@
         parts.push(det.landscapeRanges.length + " rentang landscape asli dipertahankan");
       }
       if (det.arabicWarn) parts.push(det.arabicWarn);
+      parts.push(hierarchySummary(det, headingDepthValue()));
       return parts.join(" · ");
     }
 
@@ -1327,7 +1533,10 @@
         if (!docFile) throw new Error("bukan docx");
         const xmlDoc = new DOMParser().parseFromString(await docFile.async("string"), "text/xml");
         if (xmlDoc.getElementsByTagName("parsererror").length) throw new Error("bukan docx");
-        const det = detectStructure(xmlDoc);
+        const numberingFile = zip.file("word/numbering.xml");
+        const numberingDoc = numberingFile
+          ? new DOMParser().parseFromString(await numberingFile.async("string"), "text/xml") : null;
+        const det = detectStructure(xmlDoc, numberingDoc);
         summary.innerText = detectionSummary(det);
         let html = '<option value="auto">Otomatis' +
           (det.arabicAuto >= 0 ? " (" + escapeHtml(det.paras[det.arabicAuto].trimmed.slice(0, 50)) + ")" : " (tidak ditemukan)") +
@@ -1447,6 +1656,7 @@
         mRight: num('param-m-right', 'Margin kanan', 0, 8),
         mBottom: num('param-m-bottom', 'Margin bawah', 0, 8),
         isMirror: document.getElementById('param-multiple-pages').value === "mirror",
+        headingDepth: headingDepthValue(),
         paperW: paper[0], paperH: paper[1], paperCode: paper[2],
         paperLabel: paper[5], paperWCm: paper[3], paperHCm: paper[4]
       };
@@ -1528,7 +1738,17 @@
         else removeChildren(pPr, "jc");
       }
       if (opts.outlineLvl !== undefined) {
-        setWAttr(ensureChild(doc, pPr, "outlineLvl", ORDER.pPr), "val", opts.outlineLvl);
+        if (opts.outlineLvl === null) removeChildren(pPr, "outlineLvl");
+        else setWAttr(ensureChild(doc, pPr, "outlineLvl", ORDER.pPr), "val", opts.outlineLvl);
+      }
+      if (opts.numPr !== undefined) {
+        if (!opts.numPr) removeChildren(pPr, "numPr");
+        else {
+          const numPr = ensureChild(doc, pPr, "numPr", ORDER.pPr);
+          setWAttr(ensureChild(doc, numPr, "ilvl", ["ilvl", "numId"]), "val", opts.numPr.ilvl);
+          setWAttr(ensureChild(doc, numPr, "numId", ["ilvl", "numId"]), "val", opts.numPr.numId);
+          reorderChildren(numPr, ["ilvl", "numId"]);
+        }
       }
       reorderChildren(pPr, ORDER.pPr);
     }
@@ -1572,6 +1792,9 @@
           rPr: { font: params.fontName, sizeHalfPt: params.fontHalfPt, color: "000000" } },
         { id: "TOC2", name: "toc 2", basedOn: "Normal", prio: 40,
           pPr: { spacing: { before: 0, after: 0, line: 240, lineRule: "auto" }, jc: "left", ind: { left: 360, firstLine: 0, hanging: null } },
+          rPr: { font: params.fontName, sizeHalfPt: params.fontHalfPt, color: "000000" } },
+        { id: "TOC3", name: "toc 3", basedOn: "Normal", prio: 41,
+          pPr: { spacing: { before: 0, after: 0, line: 240, lineRule: "auto" }, jc: "left", ind: { left: 720, firstLine: 0, hanging: null } },
           rPr: { font: params.fontName, sizeHalfPt: params.fontHalfPt, color: "000000" } }
       ];
       defs.forEach(def => {
@@ -1647,6 +1870,122 @@
       return s;
     }
 
+    // Remove a manual list label ("A. ", "1. ", "a. ", "1) ", "a) ") from the
+    // start of a paragraph, across split runs/tabs. Auto-numbering prints it.
+    function stripManualLabel(p, kind) {
+      const pats = {
+        A: /^\s*[A-Z]\.\s*/, one: /^\s*\d{1,3}\.\s*/, a: /^\s*[a-z]\.\s*/,
+        oneParen: /^\s*\d{1,3}\)\s*/, aParen: /^\s*[a-z]\)\s*/
+      };
+      const pat = pats[kind];
+      if (!pat) return;
+      const nodes = [];
+      (function walk(node) {
+        toArray(node.childNodes).forEach(k => {
+          if (k.nodeType !== 1) return;
+          if (k.localName === "t") nodes.push({ el: k, text: k.textContent });
+          else if (k.localName === "tab" || k.localName === "br" || k.localName === "cr") nodes.push({ el: k, text: "\t" });
+          else if (k.localName !== "pPr") walk(k);
+        });
+      })(p);
+      const full = nodes.map(n => n.text).join("");
+      const m = full.match(pat);
+      if (!m) return;
+      let left = m[0].length;
+      for (const n of nodes) {
+        if (left <= 0) break;
+        if (n.el.localName === "t") {
+          const cut = Math.min(left, n.text.length);
+          n.el.textContent = n.text.slice(cut);
+          left -= cut;
+        } else {
+          if (n.el.parentNode) n.el.parentNode.removeChild(n.el);
+          left -= 1;
+        }
+      }
+    }
+
+    // Multilevel auto-numbering A. -> 1. -> a. -> 1) -> a). lvlRestart makes
+    // each level reset when its parent advances (a. resets at each new 1.,
+    // etc.); one w:num per chapter/section group makes A. restart there.
+    // Returns Map group -> numId. Previous WordLayout numbering is replaced.
+    function buildWordLayoutNumbering(numberingDoc, groups, params) {
+      const root = numberingDoc.documentElement;
+      const oldAbstract = new Set();
+      directChildren(root, "abstractNum").forEach(a => {
+        const name = directChild(a, "name");
+        if (name && wAttr(name, "val") === "WordLayoutList") {
+          oldAbstract.add(parseInt(wAttr(a, "abstractNumId") || "-1", 10));
+          root.removeChild(a);
+        }
+      });
+      directChildren(root, "num").forEach(n => {
+        const abs = directChild(n, "abstractNumId");
+        if (abs && oldAbstract.has(parseInt(wAttr(abs, "val") || "-2", 10))) root.removeChild(n);
+      });
+      let absId = 0, numId = 0;
+      directChildren(root, "abstractNum").forEach(a => {
+        absId = Math.max(absId, parseInt(wAttr(a, "abstractNumId") || "0", 10) + 1);
+      });
+      directChildren(root, "num").forEach(n => {
+        numId = Math.max(numId, parseInt(wAttr(n, "numId") || "0", 10) + 1);
+      });
+      const mk = (parent, name, val) => {
+        const el = numberingDoc.createElementNS(W_NS, "w:" + name);
+        if (val !== undefined) setWAttr(el, "val", val);
+        parent.appendChild(el);
+        return el;
+      };
+      const abstract = numberingDoc.createElementNS(W_NS, "w:abstractNum");
+      setWAttr(abstract, "abstractNumId", absId);
+      mk(abstract, "multiLevelType", "multilevel");
+      mk(abstract, "name", "WordLayoutList");
+      const fmts = ["upperLetter", "decimal", "lowerLetter", "decimal", "lowerLetter"];
+      const texts = ["%1.", "%2.", "%3.", "%4)", "%5)"];
+      const lefts = [360, 720, 1080, 1440, 1800];
+      for (let lvl = 0; lvl < 5; lvl++) {
+        const l = numberingDoc.createElementNS(W_NS, "w:lvl");
+        setWAttr(l, "ilvl", lvl);
+        mk(l, "start", 1);
+        mk(l, "numFmt", fmts[lvl]);
+        if (lvl > 0) mk(l, "lvlRestart", lvl); // restart after parent level
+        mk(l, "suff", "tab");
+        mk(l, "lvlText", texts[lvl]);
+        mk(l, "lvlJc", "left");
+        const pPr = mk(l, "pPr");
+        const tabs = mk(pPr, "tabs");
+        const tab = mk(tabs, "tab", "num");
+        setWAttr(tab, "pos", lefts[lvl]);
+        const ind = mk(pPr, "ind");
+        setWAttr(ind, "left", lefts[lvl]);
+        setWAttr(ind, "hanging", 360);
+        const rPr = mk(l, "rPr");
+        const rFonts = mk(rPr, "rFonts");
+        ["ascii", "hAnsi", "cs"].forEach(a => setWAttr(rFonts, a, params.fontName));
+        abstract.appendChild(l);
+      }
+      const firstNum = directChildren(root, "num")[0];
+      if (firstNum) root.insertBefore(abstract, firstNum); else root.appendChild(abstract);
+      const map = new Map();
+      const cleanup = directChild(root, "numIdMacAtCleanup");
+      [...groups].sort((a, b) => a - b).forEach(g => {
+        numId = Math.max(numId, 1);
+        const num = numberingDoc.createElementNS(W_NS, "w:num");
+        setWAttr(num, "numId", numId);
+        mk(num, "abstractNumId", absId);
+        for (let lvl = 0; lvl < 5; lvl++) {
+          const ov = numberingDoc.createElementNS(W_NS, "w:lvlOverride");
+          setWAttr(ov, "ilvl", lvl);
+          mk(ov, "startOverride", 1);
+          num.appendChild(ov);
+        }
+        if (cleanup) root.insertBefore(num, cleanup); else root.appendChild(num);
+        map.set(g, numId);
+        numId++;
+      });
+      return map;
+    }
+
     function isQuotePara(info, presetKey) {
       const t = info.trimmed;
       if (t.length < 70) return false;
@@ -1688,7 +2027,8 @@
         if (xmlDoc.getElementsByTagName("parsererror").length) {
           throw new Error('Isi dokumen .docx rusak dan tidak dapat dibaca.');
         }
-        const det = detectStructure(xmlDoc);
+        let numberingDoc = await loadXmlPart(zip, "word/numbering.xml");
+        const det = detectStructure(xmlDoc, numberingDoc);
         const body = det.body;
         const paras = det.paras;
 
@@ -1748,7 +2088,22 @@
         const sectionStartParas = new Set(
           segments.slice(1).filter(sg => Number.isInteger(sg.start)).map(sg => sg.start));
 
+        const hierarchy = analyzeListHierarchy(det, params.headingDepth);
+        // Real Word auto-numbering for A. -> 1. -> a. -> 1) -> a): manual
+        // labels are stripped, numbering.xml prints them with restarts.
+        const autoGroups = new Set();
+        hierarchy.map.forEach(h => { if (h.auto) autoGroups.add(h.group); });
+        let groupNumIds = new Map();
+        if (autoGroups.size) {
+          if (!numberingDoc) {
+            numberingDoc = new DOMParser().parseFromString(
+              `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:numbering xmlns:w="${W_NS}"></w:numbering>`, "text/xml");
+          }
+          groupNumIds = buildWordLayoutNumbering(numberingDoc, autoGroups, params);
+        }
         addLog('Deteksi: ' + detectionSummary(det), 'info');
+        addLog(hierarchySummary(det, params.headingDepth) +
+          '. Nomor manual diganti penomoran otomatis Word: A restart tiap bab/section, 1 restart tiap A, a reset tiap poin 1/2/3, 1) reset tiap a, a) reset tiap 1).', 'info');
         if (det.landscapeRanges.length) {
           addLog(`${det.landscapeRanges.length} rentang landscape asli dipertahankan: ukuran kertas pilihan ditukar lebar/tingginya, margin kiri/kanan landscape disamakan ke margin sisi terkecil preset agar tabel lebar lega, nomor halaman menerus.`, 'info');
         }
@@ -1875,23 +2230,44 @@
             normalizeRuns(p, { bold: true });
             return;
           }
-          // Sub-chapters: A. / 1.1 = H2, 1.1.1 / short numbered title = H3.
+          // Sub-chapters + Indonesian list hierarchy (context-detected):
+          // A. / 1.1 = H2, 1.1.1 / short "1. Judul" = H3, limited by the
+          // chosen heading depth; below-depth levels become plain list
+          // items (A. -> 1. -> a. -> 1) -> a)) with stepped hanging indent.
           const t = info.trimmed;
-          let subLevel = 0;
-          if (!isList && /^\d+\.\d+\.\d+\s+\S/.test(t) && t.length < 90 && !/[.?!]$/.test(t)) subLevel = 3;
-          else if (!isList && /^\d+\.\d+\s+\S/.test(t) && t.length < 90 && !/[.?!]$/.test(t)) subLevel = 2;
-          else if (!isList && /^[A-Z]\.\s+[A-Z0-9]/.test(t) && t.length < 80 && !/[.?!]$/.test(t)) subLevel = 2;
-          else if (!isList && /^\d+\.\s+[A-Z]/.test(t) && t.length < 80 && !/[.?!]$/.test(t)) subLevel = 3;
-          else if (!isList && /^Heading[23]$/.test(info.styleId)) subLevel = parseInt(info.styleId.slice(-1), 10);
-          if (subLevel) {
+          const hier = hierarchy.map.get(i);
+          if (hier && hier.auto && !info.isWordLayoutList) stripManualLabel(p, hier.kind);
+          if (hier && hier.headingLevel) {
             countHeadings++;
             setParaProps(xmlDoc, pPr, {
-              styleId: "Heading" + subLevel, keepNext: true, pageBreakBefore: false,
-              spacing: { before: subLevel === 2 ? 180 : 140, after: subLevel === 2 ? 80 : 60, line: params.lineSpacingVal, lineRule: "auto" },
-              jc: "left", ind: { firstLine: 0, left: 0, hanging: null }
+              styleId: "Heading" + hier.headingLevel, keepNext: true, pageBreakBefore: false,
+              numPr: hier.auto ? { ilvl: hier.level, numId: groupNumIds.get(hier.group) } : null,
+              spacing: { before: hier.headingLevel === 2 ? 180 : 140, after: hier.headingLevel === 2 ? 80 : 60, line: params.lineSpacingVal, lineRule: "auto" },
+              jc: "left",
+              ind: hier.auto
+                ? { firstLine: 0, left: [360, 720, 1080, 1440, 1800][hier.level], hanging: 360 }
+                : { firstLine: 0, left: 0, hanging: null }
             });
             normalizeRuns(p, { bold: true });
             return;
+          }
+          if (hier) {
+            const lefts = [360, 720, 1080, 1440, 1800];
+            setParaProps(xmlDoc, pPr, {
+              styleId: "Normal", keepNext: hier.titleLike, pageBreakBefore: false,
+              outlineLvl: null,
+              numPr: hier.auto ? { ilvl: hier.level, numId: groupNumIds.get(hier.group) } : null,
+              spacing: { before: hier.level === 0 ? 180 : 60, after: 0, line: params.lineSpacingVal, lineRule: "auto" },
+              jc: hier.titleLike ? "left" : "both",
+              ind: { left: lefts[hier.level], hanging: 360, firstLine: 0 }
+            });
+            normalizeRuns(p, { bold: hier.titleLike });
+            return;
+          }
+          if (info.isWordLayoutList) {
+            // Was auto-numbered but no longer in hierarchy context: drop the
+            // stale numPr so it does not print a wrong label.
+            setParaProps(xmlDoc, pPr, { numPr: null });
           }
           if (isCaption) {
             setParaProps(xmlDoc, pPr, {
@@ -1981,8 +2357,11 @@
               }
               return;
             }
-            if (styleId === "Heading1" || styleId === "Heading2") {
-              entries.push({ level: styleId === "Heading1" ? 1 : 2, text: paraText(info.el).trim() });
+            const hm = styleId.match(/^Heading([123])$/);
+            if (hm && parseInt(hm[1], 10) <= params.headingDepth) {
+              const hier = hierarchy.map.get(info.index);
+              const label = hier && hier.auto && hier.label ? hier.label + " " : "";
+              entries.push({ level: parseInt(hm[1], 10), text: label + paraText(info.el).trim() });
             }
           });
           if (entries.length) {
@@ -2004,14 +2383,14 @@
               setParaProps(xmlDoc, pPr, {
                 styleId: "TOC" + entry.level,
                 spacing: { before: 0, after: 0, line: 240, lineRule: "auto" },
-                jc: "left", ind: { left: entry.level === 2 ? 360 : 0, firstLine: 0, hanging: null }
+                jc: "left", ind: { left: (entry.level - 1) * 360, firstLine: 0, hanging: null }
               });
               if (ei === 0) {
                 p.appendChild(fldRun("begin"));
                 p.appendChild(mkRun(r => {
                   const instr = xmlDoc.createElementNS(W_NS, "w:instrText");
                   instr.setAttribute("xml:space", "preserve");
-                  instr.textContent = ' TOC \\o "1-2" \\h \\z \\u ';
+                  instr.textContent = ' TOC \\o "1-' + params.headingDepth + '" \\h \\z \\u ';
                   r.appendChild(instr);
                 }));
                 p.appendChild(fldRun("separate"));
@@ -2121,6 +2500,12 @@
         ensureRelationship(relsDoc, R_NS + "/styles", "styles.xml");
         ensureContentType(ctDoc, "/word/styles.xml",
           "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+        if (numberingDoc && groupNumIds.size) {
+          zip.file("word/numbering.xml", serializeXml(numberingDoc));
+          ensureRelationship(relsDoc, R_NS + "/numbering", "numbering.xml");
+          ensureContentType(ctDoc, "/word/numbering.xml",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
+        }
 
         let numberFooterId = null, emptyFooterId = null;
         if (optPageNum) {
