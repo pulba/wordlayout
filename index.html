@@ -2001,10 +2001,17 @@
         if (info.hasNumPr && !info.isWordLayoutList) usedNums.add(info.numId);
       });
       if (stylesDoc) directChildren(stylesDoc.documentElement, "style").forEach(st => {
-        if (wAttr(st, "styleId") !== "ListParagraph") return;
         const pPr = directChild(st, "pPr");
         if (!pPr) return;
-        setParaProps(stylesDoc, pPr, { ind: { left: 227, hanging: 227, firstLine: null } });
+        if (wAttr(st, "styleId") === "ListParagraph") {
+          setParaProps(stylesDoc, pPr, { ind: { left: 227, hanging: 227, firstLine: null } });
+        }
+        // Inherited center alignment on list styles makes title items
+        // render centered without their label in Word: force left.
+        if (styleNumIds.has(wAttr(st, "styleId")) || /^List/.test(wAttr(st, "styleId") || "")) {
+          const jc = directChild(pPr, "jc");
+          if (jc && wAttr(jc, "val") === "center") setWAttr(jc, "val", "left");
+        }
       });
       if (!usedNums.size) return 0;
       const absById = new Map();
@@ -2023,6 +2030,8 @@
           const left = lvl * 360 + 227;
           const suff = directChild(l, "suff");
           if (suff) setWAttr(suff, "val", "tab");
+          const lvlJc = directChild(l, "lvlJc");
+          if (lvlJc) setWAttr(lvlJc, "val", "left"); // inherited center hides/shifts labels
           let pPr = directChild(l, "pPr");
           if (!pPr) { pPr = numberingDoc.createElementNS(W_NS, "w:pPr"); l.appendChild(pPr); }
           removeChildren(pPr, "tabs");
@@ -2045,6 +2054,8 @@
           const left = lvl * 360 + 227;
           const suff = directChild(l, "suff");
           if (suff) setWAttr(suff, "val", "tab");
+          const lvlJc = directChild(l, "lvlJc");
+          if (lvlJc) setWAttr(lvlJc, "val", "left");
           let pPr = directChild(l, "pPr");
           if (!pPr) { pPr = numberingDoc.createElementNS(W_NS, "w:pPr"); l.appendChild(pPr); }
           removeChildren(pPr, "tabs");
@@ -2095,6 +2106,9 @@
       };
       const abstract = numberingDoc.createElementNS(W_NS, "w:abstractNum");
       setWAttr(abstract, "abstractNumId", absId);
+      // nsid like Word's own definitions: without it Word can treat the
+      // abstract as foreign and drop sublevel labels on some documents.
+      mk(abstract, "nsid", (0x574C0000 + absId).toString(16).toUpperCase().padStart(8, "0"));
       mk(abstract, "multiLevelType", "multilevel");
       mk(abstract, "name", "WordLayoutList");
       const fmts = ["upperLetter", "decimal", "lowerLetter", "decimal", "lowerLetter"];
@@ -2119,6 +2133,9 @@
         const rPr = mk(l, "rPr");
         const rFonts = mk(rPr, "rFonts");
         ["ascii", "hAnsi", "cs"].forEach(a => setWAttr(rFonts, a, params.fontName));
+        mk(rPr, "color", "000000");
+        mk(rPr, "sz", params.fontHalfPt);
+        mk(rPr, "szCs", params.fontHalfPt);
         abstract.appendChild(l);
       }
       const firstNum = directChildren(root, "num")[0];
@@ -2130,16 +2147,19 @@
         const num = numberingDoc.createElementNS(W_NS, "w:num");
         setWAttr(num, "numId", numId);
         mk(num, "abstractNumId", absId);
-        for (let lvl = 0; lvl < 5; lvl++) {
-          const ov = numberingDoc.createElementNS(W_NS, "w:lvlOverride");
-          setWAttr(ov, "ilvl", lvl);
-          mk(ov, "startOverride", 1);
-          num.appendChild(ov);
-        }
+        // Word only overrides the top level for a restart instance;
+        // startOverride on sublevels can suppress their labels in Word.
+        const ov = numberingDoc.createElementNS(W_NS, "w:lvlOverride");
+        setWAttr(ov, "ilvl", 0);
+        mk(ov, "startOverride", 1);
+        num.appendChild(ov);
         if (cleanup) root.insertBefore(num, cleanup); else root.appendChild(num);
         map.set(g, numId);
         numId++;
       });
+      // Keep numIdMacAtCleanup ahead of every numId we added, otherwise
+      // Word's cleanup can discard the new instances (labels vanish).
+      if (cleanup) setWAttr(cleanup, "val", numId);
       return map;
     }
 
@@ -2259,7 +2279,8 @@
           }
           groupNumIds = buildWordLayoutNumbering(numberingDoc, autoGroups, params);
         }
-        const nativeListLevels = normalizeNativeListIndents(numberingDoc, paras, hierarchy, await loadXmlPart(zip, "word/styles.xml"));
+        const stylesDocForLists = await loadXmlPart(zip, "word/styles.xml");
+        const nativeListLevels = normalizeNativeListIndents(numberingDoc, paras, hierarchy, stylesDocForLists);
         if (nativeListLevels) addLog('Indentasi list bullet/nomor asli direset ke standar rapat (penanda di indent level, teks 0,40 cm sesudahnya).', 'info');
         addLog('Deteksi: ' + detectionSummary(det), 'info');
         addLog(hierarchySummary(det, params.headingDepth) +
@@ -2324,7 +2345,8 @@
           });
         };
 
-        let continuationLeft = 0; // text indent of deep list item above
+        let continuationLeft = 0; // text indent of 1)/a) item above only
+        let afterListItem = false; // body right after a list item is never a block quote
         paras.forEach(info => {
           const p = info.el;
           let pPr = directChild(p, "pPr");
@@ -2377,7 +2399,7 @@
               toArray(p.getElementsByTagNameNS(W_NS, "t")).forEach(t => { t.textContent = t.textContent.toUpperCase(); });
             }
             normalizeRuns(p, { bold: true });
-            continuationLeft = 0;
+            continuationLeft = 0; afterListItem = false;
             return;
           }
           if (info.styleId === "Heading1" && !info.hasNumPr) {
@@ -2412,7 +2434,10 @@
                 : { firstLine: 0, left: 0, hanging: null }
             });
             normalizeRuns(p, { bold: true });
+            // Body under A. (H2) / 1. (H3) is a normal body paragraph:
+            // margin + first-line indent, never aligned to the item text.
             continuationLeft = 0;
+            afterListItem = hier.headingLevel === 3;
             return;
           }
           if (hier) {
@@ -2427,8 +2452,10 @@
               ind: { left: lefts[hier.level], hanging: hier.level === 0 ? 288 : 227, firstLine: null }
             });
             normalizeRuns(p, { bold: hier.titleLike });
-            // Body text under a./1)/a) aligns with the item's first letter.
-            continuationLeft = hier.level >= 1 ? lefts[hier.level] : 0;
+            // Only 1)/a) continuation aligns with the item's first letter.
+            // Body under 1./a. is a normal paragraph (margin + first-line).
+            continuationLeft = hier.level >= 3 ? lefts[hier.level] : 0;
+            afterListItem = hier.level >= 1;
             return;
           }
           if (info.isWordLayoutList) {
@@ -2483,12 +2510,13 @@
               ind: { left: lvl * 360 + 227, hanging: 227, firstLine: null }
             });
             normalizeRuns(p, {});
-            // Short native list title (e.g. numbered "Sidang BPUPKI" kept
-            // native): its continuation aligns with the item text.
-            continuationLeft = t.length < 80 && !/[.!?]$/.test(t) ? lvl * 360 + 227 : 0;
+            // Native bullet/number item: following body is a normal
+            // paragraph; only hierarchy 1)/a) gets aligned continuation.
+            continuationLeft = 0;
+            afterListItem = true;
             return;
           }
-          if (optIntenseQuote && continuationLeft === 0 && (info.styleId === "IntenseQuote" || isQuotePara(info, currentPresetKey))) { // list continuation is never a block quote
+          if (optIntenseQuote && continuationLeft === 0 && !afterListItem && (info.styleId === "IntenseQuote" || isQuotePara(info, currentPresetKey))) { // body after a list item is never a block quote
             countQuotes++;
             setParaProps(xmlDoc, pPr, {
               styleId: "IntenseQuote",
@@ -2498,9 +2526,10 @@
             normalizeRuns(p, { italic: true });
             return;
           }
-          // Regular body paragraph. Directly under a deep list item it is
+          // Regular body paragraph. Directly under a 1)/a) item it is
           // continuation text: align with the item's first letter (no
           // first-line indent), like pressing Enter in a manual list.
+          // Under 1./a. it stays a normal paragraph at the margin.
           const keepStyle = /^(Quote|Caption|TOC|Title|Subtitle)/.test(info.styleId) ? undefined : "Normal";
           const cont = continuationLeft > 0 && !info.hasDrawing;
           setParaProps(xmlDoc, pPr, {
@@ -2512,7 +2541,7 @@
               : { firstLine: info.hasDrawing ? 0 : params.firstLineDxa, left: 0, hanging: null }
           });
           normalizeRuns(p, {});
-          continuationLeft = 0; // one continuation paragraph only
+          continuationLeft = 0; afterListItem = false; // one continuation paragraph only
         });
 
         // ---- Empty DAFTAR ISI: insert a TOC field with cached entries ----
@@ -2660,7 +2689,7 @@
           .forEach(el => { if (el.parentNode) el.parentNode.removeChild(el); });
 
         // ---- Package parts: styles merge, footers, settings, rels, content types ----
-        let stylesDoc = await loadXmlPart(zip, "word/styles.xml");
+        let stylesDoc = stylesDocForLists; // same copy normalizeNativeListIndents edited
         if (!stylesDoc) {
           stylesDoc = new DOMParser().parseFromString(
             `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:styles xmlns:w="${W_NS}"></w:styles>`, "text/xml");
@@ -2681,7 +2710,7 @@
         ensureRelationship(relsDoc, R_NS + "/styles", "styles.xml");
         ensureContentType(ctDoc, "/word/styles.xml",
           "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
-        if (numberingDoc && groupNumIds.size) {
+        if (numberingDoc && (groupNumIds.size || nativeListLevels)) {
           zip.file("word/numbering.xml", serializeXml(numberingDoc));
           ensureRelationship(relsDoc, R_NS + "/numbering", "numbering.xml");
           ensureContentType(ctDoc, "/word/numbering.xml",

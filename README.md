@@ -67,8 +67,11 @@ asli dipertahankan kecuali pada sampul.
   `a` baru, `a)` reset setiap `1)` baru. Indentasi standar rapat:
   nomor `A.` di margin, teks 0,51 cm; `1.` nomor 0,63 teks 1,03 cm;
   `a.` 1,27/1,67 cm; `1)` 1,90/2,30 cm; `a)` 2,54/2,94 cm, hanging
-  indent tanpa first-line indent sehingga baris lanjutan dan isi paragraf
-  di bawah item dalam sejajar huruf pertama teks, bukan nomornya.
+  indent tanpa first-line indent sehingga baris bungkus item sejajar
+  huruf pertama teksnya, bukan nomornya. Isi paragraf di bawah poin
+  `1.`/`a.` adalah paragraf isi biasa (margin + first-line indent
+  preset); hanya isi tepat di bawah item `1)`/`a)` yang sejajar huruf
+  pertama teks itemnya seperti enter manual di dalam list.
   Heading 2/3 yang sudah bernomor otomatis bawaan Word diadopsi ke
   penomoran ini agar poin di bawahnya tidak kehilangan label, termasuk
   item judul bernomor bawaan di bawahnya (mis. poin Peta Konsep) yang
