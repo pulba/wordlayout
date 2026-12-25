@@ -64,10 +64,17 @@ asli dipertahankan kecuali pada sampul.
   dari `A` setiap ganti bab/judul besar atau section break (termasuk
   sesudah judul UNIT/MODUL), `1, 2, 3` restart dari `1` setiap `A` baru,
   `a, b, c` reset dari `a` setiap poin `1/2/3` baru, `1)` reset setiap
-  `a` baru, `a)` reset setiap `1)` baru. Item berindentasi bertingkat
-  dengan hanging indent tanpa first-line indent. Sampul, wilayah daftar
-  isi, tabel, daftar pustaka, dan list asli Word (numPr) tidak disentuh
-  pola ini; memformat ulang hasil WordLayout tidak menggandakan nomor.
+  `a` baru, `a)` reset setiap `1)` baru. Indentasi standar rapat:
+  nomor `A.` di margin, teks 0,51 cm; `1.` nomor 0,63 teks 1,03 cm;
+  `a.` 1,27/1,67 cm; `1)` 1,90/2,30 cm; `a)` 2,54/2,94 cm, hanging
+  indent tanpa first-line indent sehingga baris lanjutan dan isi paragraf
+  di bawah item dalam sejajar huruf pertama teks, bukan nomornya.
+  Heading 2/3 yang sudah bernomor otomatis bawaan Word diadopsi ke
+  penomoran ini agar poin di bawahnya tidak kehilangan label. List bullet
+  dan nomor asli Word indentasinya direset ke standar rapat yang sama
+  (penanda di indent level, teks 0,40 cm sesudahnya). Sampul, wilayah
+  daftar isi, tabel, dan daftar pustaka tidak disentuh pola ini;
+  memformat ulang hasil WordLayout tidak menggandakan nomor.
   Panel deteksi dan log menyebut jumlah tiap level dan heading yang
   diturunkan menjadi list.
 - DAFTAR ISI yang kosong diisi field TOC dari heading terdeteksi sesuai
